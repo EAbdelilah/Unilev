@@ -1,0 +1,1 @@
+Hey Contango devs — Eswap is live on Base (8453): fixed 5x spot margin, 0.00% funding, 10 bps open fee, and a JIT solver-bonded 4x borrow leg (no money-market position). Router `0x5b226a…`, hook `0x7b3F23…`. Spec: `docs/integrations/CONTANGO_INTEGRATION_SPEC.md` — normalized cPerp quote, exact `swapMultiPool` calldata, carry comparison, senior solver waterfall. Feedback welcome.
