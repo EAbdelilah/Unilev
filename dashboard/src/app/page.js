@@ -110,6 +110,14 @@ export default function Home() {
                         ✓ Settle
                     </Link>
 
+                    <Link href="/revenue" className="nav-link hide-mobile" style={{
+                        color: 'var(--purple-light)',
+                        borderColor: 'rgba(124,58,237,0.25)',
+                        background: 'rgba(124,58,237,0.08)',
+                    }}>
+                        $ Revenue
+                    </Link>
+
                     <ConnectButton />
                 </div>
             </header>
