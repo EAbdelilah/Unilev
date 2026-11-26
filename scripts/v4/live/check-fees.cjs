@@ -2,6 +2,7 @@
  * Read-only protocol fee accrual checker for Eswap on Base mainnet.
  *
  *   node scripts/v4/live/check-fees.cjs
+ *   node scripts/v4/live/check-fees.cjs --watch   # same loop as fee-monitor.cjs
  *
  * Reads BASE_RPC_URL silently from the root `.env` (public RPC fallback).
  * No private key, no transaction, no --dry-run flag needed.
@@ -59,7 +60,15 @@ async function main() {
     console.log(`Checked at block  : ${blockNumber}`);
 }
 
-main().catch((error) => {
-    console.error("FAILED:", error.shortMessage || error.message);
-    process.exit(1);
-});
+if (process.argv.includes("--watch")) {
+    const { startFeeMonitor } = require("./fee-monitor.cjs");
+    startFeeMonitor().catch((error) => {
+        console.error("FAILED:", error.shortMessage || error.message);
+        process.exit(1);
+    });
+} else {
+    main().catch((error) => {
+        console.error("FAILED:", error.shortMessage || error.message);
+        process.exit(1);
+    });
+}
