@@ -1,5 +1,7 @@
 # Eswap v4 — Base Mainnet Live Proof (Broadcasted)
 
+Updated 2026-11-26: addresses reflect the current canonical deployment.
+
 **Claim under test:** a leveraged position can be opened and closed end-to-end
 on Base Mainnet with real signed transactions, with the borrow leg supplied by a
 registered solver and the collateral deployed into a Uniswap V4 LP band.
@@ -15,10 +17,10 @@ registered solver and the collateral deployed into a Uniswap V4 LP band.
 | Field | Value |
 |---|---|
 | Chain | Base Mainnet (`8453`) |
-| Router | `0xD3360D67E366Cac21a1c18fC9100B93be79e1437` |
-| Hook (accounting) | `0xe33A630503c640143126BBF222a82689D49b50c8` |
-| Adapter | `0x14FBAF1858d37BF994BDAF9ab4b31A664D4663aD` |
-| Hook pool id | `0xdd4958586bcbc340177b3b18ecbf31cfa277e5a8a78735deee01218f54a1d512` |
+| Router | `0x5b226aE5158de86f1E616875dBab886870B9aAd9` |
+| Hook (accounting) | `0x7b3F232BB5a0346fADb8B92B31B3e7bC60bD90c8` |
+| Adapter | `0xC622558e9145dbe0Bc37Db5311e70f3F9Fa8cc48` |
+| Hook pool id | `0x48ccea22cd56a363882769b3f3b8f056a91df05c17cd96c4429b62767ff8ade3` |
 | Solver (registered) | `0x3fc88b834aC96Fa4c65913a6D3d5523418f7F037` |
 | Owner / broadcaster | `0x518634753C61342298c3E04326056b3Ce596a566` |
 | Trader / recipient | `0x518634753C61342298c3E04326056b3Ce596a566` |
