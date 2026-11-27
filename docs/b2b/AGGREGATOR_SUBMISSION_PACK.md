@@ -1,66 +1,79 @@
 # Eswap B2B — Aggregator Submission Pack
 
-**Chain:** Unichain Mainnet (chain ID `130`)
-**Last verified against chain:** see "Verification log" at the bottom
-**Status:** submission-ready with explicit placeholders. Read "What is NOT claimed" before sending.
+**Chain:** Base Mainnet (chain ID `8453`)
+**Canonical proof:** `scripts/v4/live/proofs/verify-8453-2026-11-14.json`
+**Status:** submission-ready document with explicit placeholders. Read “What is NOT claimed” before sending.
 
-This document is the single source of truth for submitting Eswap to aggregator
-intake forms (Odos, 1inch, ParaSwap, KyberSwap, Enso). The machine-readable
-versions live in `integrations/aggregators/`:
+This document is the human-readable source of truth for submitting Eswap to
+aggregator intake forms (Odos, 1inch, ParaSwap, KyberSwap, Enso). The intended
+machine-readable files live in `integrations/aggregators/`:
 
-| File | Purpose |
-|---|---|
-| `integrations/aggregators/shared.ts` | Addresses, pool keys, pool IDs, selectors, ABIs, cost model |
-| `integrations/aggregators/odos_registration.json` | Odos intake payload |
-| `integrations/aggregators/oneinch_paraswap_kyber.json` | Unified 1inch / ParaSwap / KyberSwap spec |
-| `integrations/aggregators/enso_shortcut.ts` | Enso shortcut builder + SDK projection |
+| File | Purpose | Current sync status |
+|---|---|---|
+| `integrations/aggregators/shared.ts` | Addresses, pool keys, pool IDs, selectors, ABIs, cost model | **STALE** — still describes the old deployment and must be synchronized before use |
+| `integrations/aggregators/odos_registration.json` | Odos intake payload | Placeholder values must be resolved |
+| `integrations/aggregators/oneinch_paraswap_kyber.json` | Unified 1inch / ParaSwap / KyberSwap spec | Placeholder values must be resolved |
+| `integrations/aggregators/enso_shortcut.ts` | Enso shortcut builder + SDK projection | Review against the addresses below |
 
-`test/b2b_master_integration.test.ts` asserts that the values in this document
-and in those files agree, and that every failure path fails closed.
+No `test/b2b_master_integration.test.ts` exists in this checkout. Do not claim
+that harness ran; this pack is the authoritative address source until
+`shared.ts` is updated and a replacement consistency check is added.
 
 ---
 
 ## 1. What you are integrating
 
-Eswap is a **leveraged swap venue** on Uniswap V4. A trader posts a margin
-deposit and a leverage multiplier; the protocol opens a single-pool position
-whose size is `margin × leverage`.
+Eswap is a **leveraged swap venue** on Uniswap v4. A trader posts USDC margin
+and the protocol opens a 5x spot-margin long. The borrowed leg is supplied by a
+solver and settled against the canonical v4 `PoolManager` using transient flash
+accounting inside one `unlock`, so Eswap needs no liquidity pool of its own.
 
-Critically for an aggregator: **Eswap needs no TVL of its own.**
+- The **accounting pool** (fee `3000`, tick spacing `60`, Eswap hook attached)
+  registers and prices the position.
+- The **settlement pool** (fee `500`, tick spacing `10`, no hooks) is the deep
+  fill venue.
 
-- The **accounting pool** (fee `3000`, tick spacing `60`, hook attached) is where
-  the position is registered and priced.
-- The **settlement pool** (fee `500`, tick spacing `10`, **no hooks**) is the deep
-  ETH/USDC pool where the physical fill actually executes.
-
-The borrowed leg is supplied by an independent solver and settled against the
-V4 `PoolManager` using transient flash accounting inside a single `unlock`, so
-there is no separate Eswap liquidity pool to seed and no asynchronous settlement
-step. See `src/v4/EswapRouter.sol:764-785`.
+Supported Base pairs: `WETH/USDC` and `cbBTC/USDC`.
 
 ---
 
 ## 2. Contracts
 
-| Role | Address | Verified on chain |
-|---|---|---|
-| **Adapter** — your entrypoint | `0xC5616D22892828a500b5957efA9e5CcCD59d5C70` | 5,837 bytes |
-| **Quoter** — quoting only | `0x3177f4e53a0EE0318174771b32E68aDe63c20f3b` | 2,379 bytes |
-| Router | `0xe7c5AE37DDAca662B483ab5F29a30860835e8C3b` | 21,589 bytes |
-| Hook | `0x4Bd545f6438a27614098984E1322939af53AD0C8` | deployed |
-| LiquidationKeeper | `0x5E8aDA65050962c62A815932BF38dc144E0545DA` | 7,451 bytes, **0 watches** |
-| Default solver | `0x518634753C61342298c3E04326056b3Ce596a566` | whitelisted |
+All addresses below are the canonical Base mainnet deployment. Use them exactly;
+do not substitute addresses from older scripts or SDK copies.
 
-**Never call the router directly.** Use the adapter. The router's direct
-leverage entrypoint requires the caller's address to be in `registeredSolvers`,
-and the adapter additionally handles the solver fallback.
+| Role | Address |
+|---|---|
+| Hook | `0x7b3F232BB5a0346fADb8B92B31B3e7bC60bD90c8` |
+| Router | `0x5b226aE5158de86f1E616875dBab886870B9aAd9` |
+| Adapter — intake entrypoint | `0xC622558e9145dbe0Bc37Db5311e70f3F9Fa8cc48` |
+| Quoter — quoting only | `0xb1228De759119088D9aCEf20b80dD4ED93Dd2ba5` |
+| LiquidationKeeper | `0xe755c37CFC66873f563128DC4aF1D5f27Aa90B2F` |
+| PoolManager | `0x498581fF718922c3f8e6A244956aF099B2652b2b` |
+| Observed whitelisted solver | `0x3fc88b834aC96Fa4c65913a6D3d5523418f7F037` |
+
+**Prefer the adapter over calling the router directly.** The router's direct
+entrypoints enforce solver registration and escrow rules that the adapter wraps.
+
+### Tokens
+
+| Token | Address | Decimals |
+|---|---|---|
+| USDC | `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913` | 6 |
+| WETH | `0x4200000000000000000000000000000000000006` | 18 |
+| cbBTC | `0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf` | 8 |
 
 ### Sourcify / explorer verification status
 
-**Not yet verified.** `docs/SECURITY_AUDIT_V4.md` in this repository is an
-internal review, not a published third-party audit. Until verification lands,
-leave `contracts.adapter.verified` and `contracts.quoter.verified` as `false`.
-Do not enter an audit firm name in an intake form on the strength of that file.
+The proof file `scripts/v4/live/proofs/verify-8453-2026-11-14.json` records
+Sourcify **`exact_match`** verification on Base for the hook, router, adapter,
+quoter, keeper, and companion contracts. Bytecode/source matching is therefore a
+fact that can be stated in intake forms.
+
+**No external third-party audit firm report exists yet.** `docs/SECURITY_AUDIT_V4.md`
+is an internal review only. Do not name an audit firm, imply a completed
+external audit, or fill an “audit status” field with anything other than
+“internal review only; no third-party audit report published”.
 
 ---
 
@@ -68,7 +81,7 @@ Do not enter an audit firm name in an intake form on the strength of that file.
 
 ### 3.1 Open a leveraged position
 
-```
+```solidity
 exactInputSingleWithLeverage(
   address tokenIn,
   address tokenOut,
@@ -79,22 +92,21 @@ exactInputSingleWithLeverage(
   address recipient      // receives the ERC-6909 collateral claim
 )
 ```
+
 Selector `0xb4d2ebae`. **Nonpayable.**
 
-The `amountIn` field is the single most common integration error. It is the
-**margin**, not the position size:
+`amountIn` is the single most common intake error:
 
 ```
 notional = margin × leverage
-borrow   = margin × (leverage − 1)     // the solver's leg
+borrow   = margin × (leverage − 1)
 ```
 
-Passing the notional as `amountIn` requests roughly `leverage×` the intended
-exposure.
+Passing notional as `amountIn` requests roughly `leverage×` the intended exposure.
 
 ### 3.2 Open with an aggregator prefill leg
 
-```
+```solidity
 exactInputSingleWithLeverageAggregator(
   address tokenIn, address tokenOut, uint24 fee, uint8 leverage,
   uint256 amountIn, uint256 minAmountOut, address recipient,
@@ -102,68 +114,53 @@ exactInputSingleWithLeverageAggregator(
    uint256 sellAmount, uint256 value, bytes callData) route
 )
 ```
-Selector `0x062c4889`. **Nonpayable.**
 
-This executes your venue leg inside the **same** `unlock` as the leveraged leg,
-so the prefill and the leverage settle atomically. Use it when the prefill must
-come from a venue Eswap cannot reach natively. When it is not needed, prefer
-`0xb4d2ebae`: fewer moving parts and a smaller gas budget.
+Selector `0x062c4889`. **Nonpayable.** Use when a prefill venue cannot be reached
+natively; otherwise prefer `0xb4d2ebae`.
 
 ### 3.3 Quote
 
-```
+```solidity
 quoteExactInputSingleWithLeverage(
   address tokenIn, address tokenOut, uint24 fee, uint8 leverage, int256 amountIn
 ) → int128 amountOut
 ```
+
 Selector `0x21294f6d`. **View.**
 
-Two verified behaviours that contradict the obvious reading of the types:
-
-1. **The sign of `amountIn` is discarded.** `EswapRouter.quoteExactInput` computes
-   `absAmount = amountSpecified < 0 ? -amountSpecified : amountSpecified`. Live
-   verification: `-10000000` and `+10000000` return the identical `amountOut`.
-2. **`amountOut` is always positive.** Do not branch on its sign to infer
-   direction; take direction from `zeroForOne` on the pool key.
-
-This is a **spot approximation**: it reads `slot0` and applies no price impact,
-then discounts by `QUOTE_EXECUTION_DISCOUNT_BPS`. It systematically over-states
-executable output. A real fill additionally pays the settlement pool's 5 bps,
-the 10 bps protocol toll, and tick-walking impact. Size `minAmountOut` from
-observed fills, not from the quote alone.
+The router quote is a spot approximation with an execution discount. It is not
+an executable fill. Size `minAmountOut` from observed depth and include the
+settlement pool fee, the 10 bps protocol fee, and tick-walking impact.
 
 ---
 
 ## 4. Pool keys and pool IDs
 
 Pool ID is `keccak256(abi.encode(currency0, currency1, fee, tickSpacing, hooks))`.
+Currencies are sorted by address. Neither Base pair uses native ETH.
 
 | Pool | currency0 | currency1 | fee | tickSpacing | hooks | Pool ID |
-|---|---|---|---|---|---|---|
-| Accounting | `0x0…0` (native ETH) | USDC | 3000 | 60 | `0x4Bd5…0dC8` | `0x4b830e9b09c2717fc198a556651bf2569eda7e57dcfb5b801db6e1c2eadf2591` |
-| Settlement | `0x0…0` (native ETH) | USDC | 500 | 10 | `0x0…0` | `0x3258f413c7a88cda2fa8709a589d221a80f6574f63df5a5b6774485d8acc39d9` |
+|---|---|---|---:|---:|---|---|
+| WETH/USDC accounting | WETH | USDC | 3000 | 60 | canonical hook | `0x48ccea22cd56a363882769b3f3b8f056a91df05c17cd96c4429b62767ff8ade3` |
+| WETH/USDC settlement | WETH | USDC | 500 | 10 | zero | `0x90333bb05c258fe0dddb2840ef66f1a05165aa7dac6815d24e807cc6ebd943a0` |
+| cbBTC/USDC accounting | USDC | cbBTC | 3000 | 60 | canonical hook | `0x011bac74be6fed5f6eb7f75f9fad88662a32c935be6ac467870fb87e80d8e343` |
+| cbBTC/USDC settlement | USDC | cbBTC | 500 | 10 | zero | `0x12d76c5c8ec8edffd3c143995b0aa43fe44a6d71eb9113796272909e54b8e078` |
 
-USDC is `0x078D782b760474a361dDA0AF3839290b0EF57AD6`.
+Because `hooks` is hashed into the Pool ID, a wrong hook address silently
+addresses a different pool. Always derive pool IDs from the canonical hook
+address above.
 
-**ETH/USDC uses native ETH, not WETH.** `currency0` is `address(0)`. A WETH-quoted
-route addresses a different pool and will not find liquidity.
+### 4.1 Registry lookup orientation
 
-### 4.1 The stale-hook trap
+The hook pool key is address-sorted:
 
-The predecessor hook was `0x9aa5ebac…` predecessor pool
-`0x9aa5ebac305d4fd646bca230471bcb0df55d89b8b32e94559a0a7471b21ccaae`. Because
-`hooks` is hashed into the Pool ID, carrying a stale hook address does **not**
-revert — it silently addresses the old, unused pool. Always source `hooks` from
-`{ADAPTER}.getPoolKey(tokenIn, tokenOut, fee)` rather than hardcoding it.
+- `WETH/USDC`: `currency0 = WETH`, `currency1 = USDC`; buying WETH with USDC is
+  `zeroForOne = false`.
+- `cbBTC/USDC`: `currency0 = USDC`, `currency1 = cbBTC`; buying cbBTC with USDC
+  is `zeroForOne = true`.
 
-### 4.2 Registry lookup orientation
-
-**Verified live:** `{ADAPTER}.poolRegistry` is keyed by **route orientation**:
-`poolRegistry(USDC, ETH, 3000)`.
-
-Reading it as `poolRegistry(ETH, USDC, 3000)` returns an all-zero struct
-**without reverting**. That is indistinguishable from "pool not registered" and
-is a silent miss. `REGISTRY_LOOKUP` in `shared.ts` encodes the correct order.
+A reversed lookup can return a zero struct without reverting. Treat an all-zero
+result as “not registered”, not as a valid pool.
 
 ---
 
@@ -177,74 +174,65 @@ Approve **margin only**, to the **adapter**:
 tokenIn.approve(ADAPTER, margin);
 ```
 
-Never approve the borrow from the trader. The router pulls the borrowed leg from
-the **solver** via `safeTransferFrom(params.solver, …)`. A trader-side borrow
-approval is both unnecessary and unsafe.
+Do not approve the borrow from the trader. The solver leg is pulled from the
+solver and settled through the escrow/hook flow.
 
 ### 5.2 Odos / ParaSwap / 1inch / KyberSwap
 
-`amountIn` is margin in every venue's payload. Map Eswap's `address(0)` native
-ETH to whatever native/wrapped identifier the venue expects. KyberSwap needs
-reserve-free pool metadata, because Eswap's balance sheet is transient V4 deltas
-and exposes no reserve getters.
+`amountIn` is margin in every venue payload. Use the ERC-20 addresses in §2; do
+not map either pair to native ETH. KyberSwap needs reserve-free pool metadata
+because Eswap exposes transient v4 deltas, not reserve getters.
 
-**KyberSwap Unichain support is `VERIFY_AT_INTAKE`.** Confirm the deployment with
-Kyber directly before submitting a route; do not assume parity with Ethereum or
-Base.
+**KyberSwap Base support is `VERIFY_AT_INTAKE`.** Confirm support with Kyber
+directly before submitting a route; do not assume parity with Ethereum.
 
 ### 5.3 Enso
 
-`integrations/aggregators/enso_shortcut.ts` builds the descriptor and a plain-object
-projection for `@ensofinance/sdk`, so this package installs with `viem` alone.
-`valueBps` defaults to the protocol's own 30 bps round-trip cost. Override with
-your measured edge — Enso ranks shortcuts by `valueBps`, and letting the SDK
-fabricate it would rank an unprofitable route above a profitable one.
+`integrations/aggregators/enso_shortcut.ts` builds the descriptor and a
+plain-object projection for `@ensofinance/sdk`. `valueBps` is a routing input;
+set it from measured edge rather than allowing the SDK to fabricate one.
 
 ---
 
 ## 6. Costs
 
 | Component | bps | Notes |
-|---|---|---|
-| Protocol toll | 10 | Charged at open |
+|---|---:|---|
+| Protocol fee | 10 | Default hook tier on the bought amount; per-address overrides are possible |
 | Settlement pool fee | 5 | Physical leg, paid to the pool |
-| Flash premium | **0** | `InventoryFlashProvider.flashLoan` hardcodes `feeAmounts[0] == 0` |
-| **Round trip** | **30** | 15 at open + 15 at close |
+| Flash premium | 0 | Solver escrow/transient accounting, not a traditional flash loan |
+| **Round trip** | **report as measured** | Re-measure with a live `estimateGas` and observed fill data |
 
-A route is only worth taking when its own edge clears 30 bps **plus** your margin.
-30 bps is the floor, not a target.
+Do not quote a fixed gas number or a fixed round-trip bps figure without a fresh
+measurement.
 
 ---
 
 ## 7. Gas — ignore the intake template's 110k
 
-The intake templates ask for ~110k overhead. That is wrong by roughly an order of
-magnitude.
+A leveraged open/close is not a drop-in fee-tier swap: it opens a v4 position,
+records the collateral claim, registers solver debt, then unwinds and settles
+the ledger. The 110k overhead suggested by some intake templates is far too low.
 
-| Measurement | Gas |
-|---|---|
-| Full leveraged round trip (open + close, fork) | `1,185,089` |
-| Open alone (fork reference) | `1,239,388` |
-| Overhead above a plain swap | ~950k – 1M |
-
-A leveraged round trip is not a drop-in fee-tier swap: it opens a position, mints
-an ERC-6909 collateral claim, registers solver debt with principal and yield,
-then closes and settles the ledger. **Re-measure with a live `estimateGas` before
-quoting a production number** — the figures above are fork-local and will drift.
+Measure with a live `estimateGas` on Base before quoting a production number.
 
 ---
 
 ## 8. Events
 
-```
-LeveragedSwapRouted(address tokenIn, address tokenOut, uint24 fee,
-                    uint8 leverage, uint256 amountIn, uint256 amountOut)
-```
-`topic0 = 0x24ecc0da`, `indexed: [tokenIn, tokenOut]`, emitted by the hook.
+Use the exact current hook declarations from `src/v4/EswapMarginHook.sol`:
 
-`topic0` is computed with `keccak256` over the exact declaration in `src/v4/`
-and is asserted by the test harness. It is **not yet** confirmed against a
-verified explorer ABI. Re-confirm after verification lands.
+```solidity
+event MultiPoolMarginOpened(bytes32 indexed poolId, address indexed trader, uint8 leverage, uint256 marginAmount, uint256 boughtAmount);
+event AddressProtocolFeeSet(address indexed account, uint256 bps);
+event ConfigSet(ConfigParams params);
+```
+
+`MultiPoolMarginOpened` is the source of truth for opened volume and fee accrual:
+the hook computes `(boughtAmount * protocolFeeFor(trader)) / 10000` and credits
+it to `protocolFees[boughtCurrency]`.
+
+Do not use event signatures or `topic0` values copied from older deployments.
 
 ---
 
@@ -253,105 +241,87 @@ verified explorer ABI. Re-confirm after verification lands.
 | Parameter | Value |
 |---|---|
 | Min leverage | 2 |
-| Max leverage (live hook) | 5 |
-| Observed min margin | `0.01` USDC reverts `CollateralTooLow()` (`0xb67e07e5`) |
+| Default max leverage (live hook) | 5 |
+| Min margin | Read live; sub-cent positions may revert with `CollateralTooLow()` |
 
-Read the live minimum. Do not assume sub-cent positions clear the floor.
+Read the live minimum and per-pool leverage caps. Do not assume sub-cent
+positions clear the floor.
 
-### Revert selectors
+### Common revert selectors
 
 | Selector | Error |
 |---|---|
 | `0xb67e07e5` | `CollateralTooLow()` |
 | `0x292cdffd` | `SolverNotRegistered(address)` |
 | `0x90781743` | `InsufficientBorrowEscrow(uint256,uint256)` |
-| `0x2f9fe61a` | `InsufficientSolverCollateral` |
 | `0x5090d6c6` | `AlreadyUnlocked()` |
 
 ---
 
 ## 10. Solver disclosure — required by intake forms
 
-A leveraged open **cannot fill** without a named solver funding the borrowed leg.
-The adapter uses `defaultSolver`, falling back to `backupSolver`; if neither is
-available the call reverts.
+A leveraged open cannot fill without a named solver funding the borrowed leg.
+Disclose the solver address from §2 and confirm its current registration with a
+live read before submitting.
 
-On close, the solver is repaid **principal plus accumulated yield**. Both are
-readable on chain at
-`hook.solverDebts(poolId, trader, solver)`, which is how you verify repayment
-rather than taking it on trust.
+On close, the solver is repaid principal plus accumulated yield. Verify repayment
+from hook state rather than asserting it.
 
 ### What is NOT claimed
 
-These are the claims intake reviewers must not accept, and this package will not
-make:
-
 1. **Solver capital is not guaranteed by the smart contract.** On an unwind that
-   proceeds less than the debt, the insurance fund is drawn first (capped at the
-   ERC-6909 claims actually held), then the remainder is recorded as `badDebt`
-   rather than reverting, and the solver payout is truncated to available
-   proceeds (`src/v4/EswapMarginHookLogic2.sol:490-497`). Payment priority, not a
-   guarantee.
-2. **The keeper is deployed but covers nothing.** `EswapLiquidationKeeper` is live
-   at `0x5E8aDA65050962c62A815932BF38dc144E0545DA` and answers `watchesLength()` —
-   which currently returns `0`. No position is under automated liquidation.
-   Coverage is added owner-only via `addWatch()`. "Deployed" and "protecting" are
-   different claims.
-3. **No APY figure is offered.** Yield depends on the LP band and the price path
-   between open and close. `accumulatedYield` is measurable after the fact; it is
-   not a forecast.
-4. **110k gas is not quoted** (see §7).
-5. **No third-party audit is claimed** (see §2).
+   proceeds less than the debt, the insurance fund is drawn first and any
+   remainder is recorded as bad debt rather than reverting. This is payment
+   priority, not a guarantee.
+2. **Keeper coverage is not assumed.** The keeper is deployed and Sourcify
+   verified; check `watchesLength()` live before claiming automated liquidation
+   coverage.
+3. **No APY figure is offered.** Yield depends on the band and price path between
+   open and close.
+4. **No fixed gas figure is quoted** (see §7).
+5. **No third-party audit is claimed.** Bytecode/source verification is not an
+   audit (see §2).
 
 ---
 
 ## 11. Verification log
 
-Regenerate with:
-
-```
-node scripts\node_modules\tsx\dist\cli.mjs test\b2b_master_integration.test.ts
-```
-
-The harness has two modes. Offline it runs ~145 encoding checks. With
-`UNICHAIN_RPC_URL` set it adds ~12 live checks covering pool registration,
-selector agreement, quoter behaviour and keeper state.
+Evidence: `scripts/v4/live/proofs/verify-8453-2026-11-14.json` (generated
+`2026-11-14T11:08:18.841Z`, chain ID `8453`, solc `0.8.27`, optimizer runs `1`).
+The proof records Sourcify `exact_match` for the canonical hook, router, adapter,
+quoter, keeper, and companion contracts.
 
 Before submitting, confirm:
 
-- [ ] `verified: false` still accurate for adapter and quoter
-- [ ] `topic0 0x24ecc0da` re-confirmed against the verified ABI
-- [ ] gas re-measured with a live `estimateGas`
-- [ ] KyberSwap Unichain support confirmed directly with Kyber (`VERIFY_AT_INTAKE`)
-- [ ] `REPLACEMENTS` in `odos_registration.json` fully resolved (6 items)
-- [ ] `REPLACEMENTS` in `oneinch_paraswap_kyber.json` fully resolved (4 items)
-- [ ] project website, contact email and audit status filled in
-- [ ] **Alchemy key rotated** before sending — the key in the local `.env` was
-      exposed during development and should not reach any partner
+- [ ] All addresses in the intake form come from §2 of this document
+- [ ] Sourcify `exact_match` links point to the canonical addresses in §2
+- [ ] Audit status says “internal review only; no third-party audit report published”
+- [ ] `integrations/aggregators/shared.ts` has been synchronized to Base, or the intake payload is built directly from this document
+- [ ] Event signatures and pool IDs are re-derived from the canonical hook address
+- [ ] Gas is re-measured with a live `estimateGas`
+- [ ] KyberSwap Base support is confirmed directly with Kyber (`VERIFY_AT_INTAKE`)
+- [ ] `REPLACEMENTS` in the JSON intake files are fully resolved
+- [ ] Project website and contact email are filled in
+- [ ] **No private keys or RPC credentials are included in submitted material**
+
+---
 
 ## 12. Package contents
 
 ```
-integrations/
-  aggregators/
-    shared.ts                        addresses, pool keys, selectors, cost model
-    odos_registration.json           Odos intake payload
-    oneinch_paraswap_kyber.json      1inch / ParaSwap / KyberSwap spec
-    enso_shortcut.ts                 Enso descriptor + SDK projection
-  solvers/
-    shared.ts                        solver escrow / debt helpers
-    cow/appData_schema.json          leverage-commitment metadata schema
-    cow/fillCoWOrder.ts              CoW order build, precheck, fill calldata
-    uniswapx/fillUniswapXOrder.ts    Reactor order, economics screen, fill
-    oneinch-fusion/fillFusionOrder.ts  TakerTraits, post-interaction, fill
-  crosschain/
-    across_erc7683_relayer.ts        ERC-7683 decode, precheck, fill
-test/
-  b2b_master_integration.test.ts     the harness described above
+docs/b2b/
+  AGGREGATOR_SUBMISSION_PACK.md   this document (authoritative address source)
+
+integrations/aggregators/
+  shared.ts                       currently stale — must be synced to Base
+  odos_registration.json          Odos intake payload
+  oneinch_paraswap_kyber.json     1inch / ParaSwap / KyberSwap spec
+  enso_shortcut.ts                Enso descriptor + SDK projection
+
+scripts/v4/live/proofs/
+  verify-8453-2026-11-14.json     Sourcify exact_match evidence
 ```
 
-The settlement contracts are **not deployed**. Every venue address in the
-solver and cross-chain modules is a deliberate zero-address placeholder. Those
-modules are encoding-complete and encoding-tested; they are not live
-integrations. `test/b2b_master_integration.test.ts` asserts this is visible
-rather than hiding it.
+Settlement contracts used by the solver/cross-chain modules may still be
+placeholders. Keep that distinction visible; do not present placeholder
+addresses as deployed integrations.

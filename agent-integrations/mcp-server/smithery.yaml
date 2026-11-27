@@ -1,0 +1,20 @@
+type: stdio
+
+configSchema:
+  type: object
+  additionalProperties: false
+  properties:
+    BASE_RPC_URL:
+      type: string
+      format: uri
+      description: Optional Base mainnet JSON-RPC endpoint. The server falls back to https://mainnet.base.org when omitted.
+      examples:
+        - https://mainnet.base.org
+
+commandFunction:
+  |-
+  (config) => ({
+    command: 'node',
+    args: ['dist/index.js'],
+    env: config.BASE_RPC_URL ? { BASE_RPC_URL: config.BASE_RPC_URL } : {}
+  })

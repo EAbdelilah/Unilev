@@ -1,0 +1,21 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
+  "name": "io.github.EAbdelilah/eswap-mcp-server",
+  "description": "MCP server for Eswap: 0% interest, 5x spot margin on Base mainnet, with quotes, position opening, pool telemetry and protocol specifications.",
+  "version": "1.0.0",
+  "repository": {
+    "url": "https://github.com/EAbdelilah/eswap-public-integrations/tree/main/agent-integrations/mcp-server",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@eswap/mcp-server",
+      "version": "1.0.0",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
