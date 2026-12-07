@@ -37,6 +37,7 @@ contract EswapERC7683Test is BaseV4Test {
         hook = EswapMarginHook(payable(hookAddress));
 
         router = new EswapRouter(manager);
+        router.setTrustedHook(address(hook));
         ext = new EswapRouterExt(manager, address(router));
         // [AUDIT CRIT-4] The ext relays swapMultiPoolFor for the swapper.
         router.setRouterExt(address(ext));
@@ -63,6 +64,13 @@ contract EswapERC7683Test is BaseV4Test {
         trader = vm.addr(traderPrivateKey);
         token0.mint(trader, 100 ether);
         token1.mint(trader, 100 ether);
+        // H-01: the ext relays the fill, so the whitelisted solver must bond the
+        // borrow leg (margin 10 * (5-1) = 40 ether) in escrow.
+        token0.mint(address(0x123), 40 ether);
+        vm.startPrank(address(0x123));
+        token0.approve(address(router), type(uint256).max);
+        router.depositBorrowEscrow(address(token0), 40 ether);
+        vm.stopPrank();
     }
 
     function test_ERC7683_OrderResolution() public view {

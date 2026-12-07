@@ -207,7 +207,7 @@ contract EswapLiquidationKeeper is Ownable {
 
         // [AUDIT CRIT-09] Quote only the collateral the unwind will actually sell:
         // the part that was never deployed into the LP band (`collateralAmount -
-        // rehypPrincipal`) plus — conservatively — the band's remaining collateral
+        // rehypPrincipal`) plus -- conservatively -- the band's remaining collateral
         // leg is omitted. A position without a band guards the full book.
         uint256 principal = pos.liquidity > 0 ? hook.rehypPrincipal(key.toId(), trader) : 0;
         uint256 physicalCollateral = pos.collateralAmount;
@@ -216,15 +216,22 @@ contract EswapLiquidationKeeper is Ownable {
             if (physicalCollateral == 0) return 0;
         }
 
-        uint256 collateralUsd = hook.priceFeed().getAmountInUsd(collateralToken, physicalCollateral);
-        // getAmountInUsd takes RAW token units, so value one whole token of the
-        // received asset at its own decimals (1e18 is wrong for 6/8-decimal tokens).
-        uint256 receivedUnit = 10 ** _decimalsOf(receivedToken);
-        uint256 receivedUsdPerUnit = hook.priceFeed().getAmountInUsd(receivedToken, receivedUnit);
-        if (receivedUsdPerUnit == 0) return 0;
-
-        uint256 expectedOut = FullMath.mulDiv(collateralUsd, receivedUnit, receivedUsdPerUnit);
-        return (expectedOut * (10000 - slippageBps)) / 10000;
+        // [AUDIT S9-M01] Oracle reads may revert during feed outages (F-05). The
+        // hook degrades to cached pricing + circuit breaker; the keeper must not
+        // brick checkUpkeep/liquidateAll on a quote failure. Fall back to 0
+        // (no keeper-side floor); the hook still enforces MAX_UNWIND_SLIPPAGE_BPS.
+        try hook.priceFeed().getAmountInUsd(collateralToken, physicalCollateral) returns (uint256 collateralUsd) {
+            uint256 receivedUnit = 10 ** _decimalsOf(receivedToken);
+            try hook.priceFeed().getAmountInUsd(receivedToken, receivedUnit) returns (uint256 receivedUsdPerUnit) {
+                if (receivedUsdPerUnit == 0) return 0;
+                uint256 expectedOut = FullMath.mulDiv(collateralUsd, receivedUnit, receivedUsdPerUnit);
+                return (expectedOut * (10000 - slippageBps)) / 10000;
+            } catch {
+                return 0;
+            }
+        } catch {
+            return 0;
+        }
     }
 
     /// @dev Native ETH (address(0)) and tokens without `decimals()` default to 18.
@@ -343,9 +350,11 @@ contract EswapLiquidationKeeper is Ownable {
         for (uint256 i = 0; i < len; i++) {
             if (gasleft() < MIN_KEEP_GAS) break; // [AUDIT MED-13] defer tail to next round
             EswapMarginHook.Position memory pos = _position(watches[i].key, watches[i].trader);
-            if (pos.collateralAmount > 0 && !isPositionPriced(watches[i].key, watches[i].trader)) {
+            if (pos.collateralAmount == 0) continue;
+            // [AUDIT S9-M01] Do not skip when oracle is unavailable: hook F-05
+            // degrades to cached price + circuit breaker. Alert, but still try.
+            if (!isPositionPriced(watches[i].key, watches[i].trader)) {
                 emit OracleUnavailable(watches[i].key.toId(), watches[i].trader);
-                continue;
             }
             if (_isLiquidatable(watches[i].key, watches[i].trader)) {
                 if (_tryLiquidate(watches[i].key, watches[i].trader)) {
@@ -365,7 +374,7 @@ contract EswapLiquidationKeeper is Ownable {
      * @notice Permissionless: liquidates a single position.
      */
     function liquidate(PoolKey calldata key, address trader) external returns (bool) {
-        if (!isPositionPriced(key, trader)) revert PositionOracleUnavailable();
+        // [AUDIT S9-M01] Do not hard-block on oracle outage; hook F-05 handles it.
         if (!_isLiquidatable(key, trader)) revert PositionNotLiquidatable();
         return _tryLiquidate(key, trader);
     }

@@ -317,6 +317,9 @@ contract DeployBase is Script {
         console.log("Hook deployed at:", address(hook));
 
         EswapRouter router = new EswapRouter(IPoolManager(address(pm)));
+        // [AUDIT C-01] Pin opens to the one real hook. Must be set before any
+        // open; the router rejects every open until it is.
+        router.setTrustedHook(address(hook));
         console.log("Router deployed at:", address(router));
 
         // RouterExt (JIT/trigger/best-route/atomic surfaces) and the LiquidationKeeper

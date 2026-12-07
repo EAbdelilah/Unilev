@@ -37,6 +37,7 @@ contract EswapLiquidatorIncentiveTest is BaseV4Test {
         hook = EswapMarginHook(payable(hookAddress));
 
         router = new EswapRouter(manager);
+        router.setTrustedHook(address(hook));
 
         key = PoolKey({
             currency0: Currency.wrap(address(token0)),

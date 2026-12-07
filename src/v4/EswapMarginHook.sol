@@ -11,25 +11,19 @@ import {BeforeSwapDelta, BeforeSwapDeltaLibrary} from "./types/BeforeSwapDelta.s
 import {BalanceDelta, BalanceDeltaLibrary} from "./types/BalanceDelta.sol";
 import {TransientStorage} from "./libraries/TransientStorage.sol";
 import {HookFlags} from "./libraries/HookFlags.sol";
-import {LiquidityAmounts} from "./libraries/LiquidityAmounts.sol";
-import {TickMath} from "./libraries/TickMath.sol";
-import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
-import {IURC2} from "./interfaces/IURC2.sol";
-import {IURC3} from "./interfaces/IURC3.sol";
-import {IURC4} from "./interfaces/IURC4.sol";
-import {IERC6909} from "./interfaces/IERC6909.sol";
-import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
-import {IPoolManager as RealIPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
-import {PoolId as RealPoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
-import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
-import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
-import {NativeTokens} from "./libraries/NativeTokens.sol"; // [FIX H-1]
 import {EswapMarginLib} from "./EswapMarginLib.sol";
 import {EswapMarginHookLogic} from "./EswapMarginHookLogic.sol";
 import {IPriceFeedLogic} from "./EswapMarginHookLogicStorage.sol";
 import {EswapMarginHookLogic2} from "./EswapMarginHookLogic2.sol";
+import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
+import {NativeTokens} from "./libraries/NativeTokens.sol";
+import {SafeCast} from "@uniswap/v4-core/src/libraries/SafeCast.sol";
+import {IURC2} from "./interfaces/IURC2.sol";
+import {IURC3} from "./interfaces/IURC3.sol";
+import {IURC4} from "./interfaces/IURC4.sol";
+import {IERC6909} from "./interfaces/IERC6909.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
 interface IPriceFeed {
     function getAmountInUsd(address token, uint256 amount) external view returns (uint256);
@@ -355,9 +349,15 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
         view
         returns (uint160 sqrtPriceX96, int24 tick, uint16 protocolFee, uint24 lpFee)
     {
-        (uint160 price, int24 t, uint24 pFee, uint24 lFee) =
-            StateLibrary.getSlot0(RealIPoolManager(address(manager)), RealPoolId.wrap(PoolId.unwrap(id)));
-        return (price, t, uint16(pFee), lFee);
+        bytes32 slot0Slot = keccak256(abi.encode(PoolId.unwrap(id), uint256(0)));
+        (bool success, bytes memory data) =
+            address(manager).staticcall(abi.encodeWithSignature("extsload(bytes32)", slot0Slot));
+        if (!success) revert ExtttloadFailed();
+        bytes32 raw = abi.decode(data, (bytes32));
+        sqrtPriceX96 = uint160(uint256(raw));
+        tick = int24(int256(uint256(raw) >> 160));
+        protocolFee = uint16(uint256(raw) >> 184);
+        lpFee = uint24(uint256(raw) >> 200);
     }
 
     /**
@@ -497,6 +497,12 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     }
     mapping(address => mapping(Currency => uint256)) internal payoutCredits;
     mapping(address => address) internal payoutRedirect;
+    /// @dev [AUDIT M-01] Mirror of EswapMarginHookLogicStorage's `pendingOwner`.
+    ///      Appended last so the shared layout stays identical.
+    address public pendingOwner;
+
+    /// @dev [AUDIT S9-C01] Mirror of EswapMarginHookLogicStorage.payoutCreditsTotal.
+    mapping(Currency => uint256) internal payoutCreditsTotal;
 
     event InsuranceCoverageBpsSet(uint256 bps);
 
@@ -731,9 +737,11 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
         // [FIX L-4] Removed auto-authorization: permissionless pool init would have granted
         // trading rights to any pool using this hook, including malicious fake-token pools.
         // Pools must be explicitly authorized via setAuthorizedPool() by the owner.
-        lastOraclePrice[key.toId()] = sqrtPriceX96;
-        _registerCurrency(key.currency0);
-        _registerCurrency(key.currency1);
+        if (isAuthorizedPool[key.toId()]) {
+            lastOraclePrice[key.toId()] = sqrtPriceX96;
+            _registerCurrency(key.currency0);
+            _registerCurrency(key.currency1);
+        }
         return IHooks.afterInitialize.selector;
     }
 
@@ -758,12 +766,20 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
         bool isMargin = abi.decode(data, (bool));
 
         if (!isMargin) {
-            // JIT Spot Swap Mode
-            (, address solver, uint256 solverOutput) = abi.decode(data, (bool, address, uint256));
+            // JIT Spot Swap Mode - only the configured router extension may initiate.
+            address ext;
+            (bool ok, bytes memory ret) = router.staticcall(abi.encodeWithSelector(bytes4(keccak256("routerExt()"))));
+            if (ok && ret.length >= 32) ext = abi.decode(ret, (address));
+            if (ext == address(0) || sender != ext) revert Unauthorized();
+
+            (,, uint256 solverOutput) = abi.decode(data, (bool, address, uint256));
 
             // JIT Solver absorbs the entire trade, bypassing the AMM.
             int128 deltaSpecified = int128(-params.amountSpecified);
-            int128 deltaUnspecified = int128(uint128(solverOutput));
+            // [AUDIT S9-H01] Unspecified delta must be negative (hook owes output to
+            // swapper side) so routerExt can settleFor hook and take output to swapper
+            // without double-crediting the hook on the real PoolManager.
+            int128 deltaUnspecified = -SafeCast.toInt128(int256(solverOutput));
 
             // Note: Router's unlockCallback will pull solverOutput from the Solver
             // and give the input tokens to the Solver.
@@ -1108,14 +1124,8 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
             PoolKey memory scoped = standardPoolKeys[poolId];
             PoolKey memory lpKey = Currency.unwrap(scoped.currency1) != address(0) ? scoped : key;
             (uint160 sqrtPriceX96,,,) = _slot0(lpKey.toId());
-            (uint256 amount0, uint256 amount1) = sqrtPriceX96 == 0
-                ? (uint256(0), uint256(0))
-                : LiquidityAmounts.getAmountsForLiquidity(
-                    sqrtPriceX96,
-                    TickMath.getSqrtRatioAtTick(pos.tickLower),
-                    TickMath.getSqrtRatioAtTick(pos.tickUpper),
-                    pos.liquidity
-                );
+            (uint256 amount0, uint256 amount1) =
+                EswapMarginLib.bandTokenAmounts(sqrtPriceX96, pos.tickLower, pos.tickUpper, pos.liquidity);
             collateralAmount = (isCurrency0 ? amount0 : amount1) + retained;
             debtLegRaw = isCurrency0 ? amount1 : amount0;
         }
@@ -1564,6 +1574,7 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
                 && sig != EswapMarginHookLogic.toggleEmergencyPause.selector
                 && sig != EswapMarginHookLogic.setBaseCurrency.selector
                 && sig != EswapMarginHookLogic.transferOwnership.selector
+                && sig != EswapMarginHookLogic.acceptOwnership.selector
                 && sig != EswapMarginHookLogic.setLiquidatorIncentiveBps.selector
         ) {
             revert UnsupportedFeature();

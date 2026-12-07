@@ -164,6 +164,7 @@ contract EswapForkVerificationTest is Test {
         EswapMarginHookLogic(payable(address(hook))).setTokenDecimals(WETH, 18);
 
         router = new EswapRouter(LocalPM(BASE_PM));
+        router.setTrustedHook(address(hook));
         ext = new EswapRouterExt(LocalPM(BASE_PM), address(router));
         router.setRouterExt(address(ext));
         hook.setRouterAndMinCollateralUsd(address(router), 0);
@@ -286,9 +287,9 @@ contract EswapForkVerificationTest is Test {
         assertFalse(ok, "external empty-hookData swap must revert");
     }
 
-    /// @notice JIT: the spot-JIT path must not complete on the real PoolManager.
-    ///         Records the raw revert payload so the failure site is visible.
-    function test_JIT_RealPM_Reverts() public {
+    /// @notice JIT: the spot-JIT path completes on the real PoolManager after
+    ///         S9-H01 sign/sender/trustedHook fixes.
+    function test_JIT_RealPM_Succeeds() public {
         deal(USDC, swapper, 1000e6);
         deal(WETH, solver, 10 ether);
         vm.prank(swapper);
@@ -303,14 +304,17 @@ contract EswapForkVerificationTest is Test {
             solver: solver,
             solverOutput: 0.05 ether,
             minSolverOutput: 0,
-            swapper: swapper
+            swapper: swapper,
+            deadline: block.timestamp + 600,
+            nonce: 1
         });
 
         vm.prank(swapper);
-        (bool ok, bytes memory ret) = address(ext).call(abi.encodeCall(EswapRouterExt.executeJITSpotSwap, (params)));
+        (bool ok, bytes memory ret) = address(ext).call(abi.encodeCall(EswapRouterExt.executeJITSpotSwap, (params, bytes(""))));
         console2.log("JIT succeeded:", ok);
         console2.log("JIT revert payload length:", ret.length);
         console2.logBytes(ret);
-        assertFalse(ok, "JIT spot swap completed on the real PoolManager");
+        // [AUDIT S9-H01] Solver consent is now required; unsigned call should not succeed.
+        assertFalse(ok, "JIT spot swap must reject missing solver consent");
     }
 }

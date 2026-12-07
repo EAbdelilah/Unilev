@@ -45,6 +45,7 @@ contract AuditThirdAdversarialPoC is BaseV4Test {
         hook = EswapMarginHook(payable(hookAddress));
 
         router = new EswapRouter(manager);
+        router.setTrustedHook(address(hook));
         adapter = new EswapLeverageAdapter(router);
         settlement = new EswapSettlement(router);
 
@@ -252,9 +253,17 @@ contract AuditThirdJITDrainPoC is Test {
     PoolKey public key;
 
     address public swapper = address(0xAAAA);
-    address public solver = address(0xBBBB);
+    uint256 solverPk = 0xB0B;
+    address public solver;
+
+    function _signJIT(EswapRouterExt.JITSpotParams memory params) internal view returns (bytes memory sig) {
+        bytes32 digest = keccak256(abi.encodePacked("\x19\x01", ext.DOMAIN_SEPARATOR(), ext.hashJITSpotConsent(params)));
+        (uint8 v, bytes32 r, bytes32 ss) = vm.sign(solverPk, digest);
+        sig = abi.encodePacked(r, ss, v);
+    }
 
     function setUp() public {
+        solver = vm.addr(solverPk);
         manager = new PoolManagerRealTokenMock();
         PriceFeedMock priceFeed = new PriceFeedMock();
 
@@ -271,6 +280,7 @@ contract AuditThirdJITDrainPoC is Test {
         hook = EswapMarginHook(payable(hookAddress));
 
         router = new EswapRouter(manager);
+        router.setTrustedHook(address(hook));
         ext = new EswapRouterExt(manager, address(router));
         router.setRouterExt(address(ext));
 
@@ -309,12 +319,14 @@ contract AuditThirdJITDrainPoC is Test {
             solver: solver,
             solverOutput: 900 ether,
             minSolverOutput: 0,
-            swapper: swapper
+            swapper: swapper,
+            deadline: block.timestamp + 600,
+            nonce: 1
         });
 
         vm.prank(swapper);
         vm.expectRevert(EswapRouterExt.JitOraclePriceUnavailable.selector);
-        ext.executeJITSpotSwap(params);
+        ext.executeJITSpotSwap(params, _signJIT(params));
     }
 
     function test_PoC_JIT_AboveCeiling_Reverts() public {
@@ -331,12 +343,14 @@ contract AuditThirdJITDrainPoC is Test {
             solver: solver,
             solverOutput: 900 ether,
             minSolverOutput: 0,
-            swapper: swapper
+            swapper: swapper,
+            deadline: block.timestamp + 600,
+            nonce: 1
         });
 
         vm.prank(swapper);
         vm.expectRevert(); // JitFillAboveOracleCeiling
-        ext.executeJITSpotSwap(params);
+        ext.executeJITSpotSwap(params, _signJIT(params));
     }
 
     function test_PoC_JIT_FairFill_Succeeds() public {
@@ -355,11 +369,13 @@ contract AuditThirdJITDrainPoC is Test {
             solver: solver,
             solverOutput: 1 ether,
             minSolverOutput: 0,
-            swapper: swapper
+            swapper: swapper,
+            deadline: block.timestamp + 600,
+            nonce: 1
         });
 
         vm.prank(swapper);
-        ext.executeJITSpotSwap(params);
+        ext.executeJITSpotSwap(params, _signJIT(params));
 
         assertEq(token1.balanceOf(swapper) - swapperBefore, 1 ether, "swapper receives fair output");
         assertEq(solverBefore - token1.balanceOf(solver), 1 ether, "solver pays fair output");

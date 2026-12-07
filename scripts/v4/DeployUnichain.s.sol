@@ -426,6 +426,8 @@ contract DeployUnichain is Script {
         console.log("Hook deployed at:", address(hook));
 
         EswapRouter router = new EswapRouter(IPoolManager(address(pm)));
+        // [AUDIT C-01] Pin opens to the one real hook.
+        router.setTrustedHook(address(hook));
         console.log("Router deployed at:", address(router));
 
         // Companion surface holder: ERC-7683 + trigger-order + JIT + atomic

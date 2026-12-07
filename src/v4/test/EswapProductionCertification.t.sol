@@ -301,6 +301,7 @@ abstract contract AggregatorFixture is Test {
         hook = EswapMarginHook(payable(hookAddress));
 
         router = new EswapRouter(manager);
+        router.setTrustedHook(address(hook));
         proxy = new AggregatorProxy();
         router.setAllowedAggregator(address(proxy), true);
 
@@ -334,6 +335,7 @@ abstract contract AggregatorFixture is Test {
         token0.approve(address(router), type(uint256).max);
 
         router.setSolverWhitelist(solver, true);
+        router.setExecutorWhitelist(solver, true);
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────
@@ -405,7 +407,9 @@ abstract contract AggregatorFixture is Test {
     {
         EswapRouter.SwapParams memory p = _params(k, sk, zeroForOne, solver, minOut);
         EswapRouter.AggregatorRoute memory r = _route(k, zeroForOne, address(proxy), outAmount, 0, minOut);
-        vm.prank(trader);
+        // H-01: a registered solver's wallet is only drawn when the solver is
+        // the caller; the test solver is whitelisted as an executor for this.
+        vm.prank(solver);
         ret = router.swapMultiPoolForAggregator(p, trader, r);
     }
 
@@ -466,7 +470,7 @@ contract EswapAggregatorCertificationTest is AggregatorFixture {
     function test_UnderConsumption_RevertsRouteMismatch() public {
         EswapRouter.SwapParams memory p = _params(key, standardPoolKey, true, solver, 0);
         EswapRouter.AggregatorRoute memory r = _route(key, true, address(proxy), 2 ether, 1, 0);
-        vm.prank(trader);
+        vm.prank(solver);
         vm.expectRevert(EswapRouter.AggregatorRouteMismatch.selector);
         router.swapMultiPoolForAggregator(p, trader, r);
     }
@@ -488,7 +492,7 @@ contract EswapAggregatorCertificationTest is AggregatorFixture {
 
         EswapRouter.SwapParams memory p = _params(k, sk, true, solver, 0);
         EswapRouter.AggregatorRoute memory r = _route(k, true, address(proxy), 2 ether, 2, 0);
-        vm.prank(trader);
+        vm.prank(solver);
         vm.expectRevert(EswapRouter.AggregatorRouteMismatch.selector);
         router.swapMultiPoolForAggregator(p, trader, r);
     }
@@ -508,7 +512,7 @@ contract EswapAggregatorCertificationTest is AggregatorFixture {
 
         EswapRouter.SwapParams memory p = _params(k, sk, true, solver, 0);
         EswapRouter.AggregatorRoute memory r = _route(k, true, address(proxy), 2 ether, 0, 0);
-        vm.prank(trader);
+        vm.prank(solver);
         router.swapMultiPoolForAggregator(p, trader, r);
 
         // The token never decrements allowance on transferFrom, so only the
@@ -519,7 +523,7 @@ contract EswapAggregatorCertificationTest is AggregatorFixture {
     function test_ZeroOutput_Reverts() public {
         EswapRouter.SwapParams memory p = _params(key, standardPoolKey, true, solver, 0);
         EswapRouter.AggregatorRoute memory r = _route(key, true, address(proxy), 0, 3, 0);
-        vm.prank(trader);
+        vm.prank(solver);
         vm.expectRevert(bytes("Aggregator output zero"));
         router.swapMultiPoolForAggregator(p, trader, r);
     }
@@ -527,7 +531,7 @@ contract EswapAggregatorCertificationTest is AggregatorFixture {
     function test_MinAmountOut_RevertsBelowMinimum() public {
         EswapRouter.SwapParams memory p = _params(key, standardPoolKey, true, solver, 2.99 ether);
         EswapRouter.AggregatorRoute memory r = _route(key, true, address(proxy), 2.5 ether, 0, 2.99 ether);
-        vm.prank(trader);
+        vm.prank(solver);
         vm.expectRevert(abi.encodeWithSelector(EswapRouter.SwapOutputBelowMinimum.selector, 2.5 ether, 2.99 ether));
         router.swapMultiPoolForAggregator(p, trader, r);
     }
@@ -536,7 +540,7 @@ contract EswapAggregatorCertificationTest is AggregatorFixture {
         EswapRouter.SwapParams memory p = _params(key, standardPoolKey, true, solver, 0);
         EswapRouter.AggregatorRoute memory r = _route(key, true, address(proxy), 2 ether, 0, 0);
         r.tokenOut = address(0xBAD);
-        vm.prank(trader);
+        vm.prank(solver);
         vm.expectRevert(EswapRouter.AggregatorRouteMismatch.selector);
         router.swapMultiPoolForAggregator(p, trader, r);
     }
@@ -545,7 +549,7 @@ contract EswapAggregatorCertificationTest is AggregatorFixture {
         EswapRouter.SwapParams memory p = _params(key, standardPoolKey, true, solver, 0);
         EswapRouter.AggregatorRoute memory r = _route(key, true, address(proxy), 2 ether, 0, 0);
         r.sellAmount = NOTIONAL - 1;
-        vm.prank(trader);
+        vm.prank(solver);
         vm.expectRevert(EswapRouter.AggregatorRouteMismatch.selector);
         router.swapMultiPoolForAggregator(p, trader, r);
     }
@@ -554,7 +558,7 @@ contract EswapAggregatorCertificationTest is AggregatorFixture {
         EswapRouter.SwapParams memory p = _params(key, standardPoolKey, true, solver, 0);
         EswapRouter.AggregatorRoute memory r = _route(key, true, address(proxy), 2 ether, 0, 0);
         r.value = 1;
-        vm.prank(trader);
+        vm.prank(solver);
         vm.expectRevert(EswapRouter.AggregatorNativeLegUnsupported.selector);
         router.swapMultiPoolForAggregator(p, trader, r);
     }
@@ -562,7 +566,7 @@ contract EswapAggregatorCertificationTest is AggregatorFixture {
     function test_FillRevertPayload_IsPropagated() public {
         EswapRouter.SwapParams memory p = _params(key, standardPoolKey, true, solver, 0);
         EswapRouter.AggregatorRoute memory r = _route(key, true, address(proxy), 2 ether, 4, 0);
-        vm.prank(trader);
+        vm.prank(solver);
         vm.expectRevert(AggregatorProxy.FillReverted.selector);
         router.swapMultiPoolForAggregator(p, trader, r);
     }
@@ -583,7 +587,7 @@ contract EswapAggregatorCertificationTest is AggregatorFixture {
 
         EswapRouter.SwapParams memory p = _params(k, sk, true, solver, 2 ether);
         EswapRouter.AggregatorRoute memory r = _route(k, true, address(proxy), 2.5 ether, 0, 2 ether);
-        vm.prank(trader);
+        vm.prank(solver);
         router.swapMultiPoolForAggregator(p, trader, r);
 
         (address posTrader,,,,,,,,) = hook.positions(k.toId(), trader);
@@ -599,7 +603,7 @@ contract EswapAggregatorCertificationTest is AggregatorFixture {
 
         EswapRouter.SwapParams memory p = _params(k, sk, true, solver, 0);
         EswapRouter.AggregatorRoute memory r = _route(k, true, address(proxy), 2.5 ether, 0, 0);
-        vm.prank(trader);
+        vm.prank(solver);
         router.swapMultiPoolForAggregator(p, trader, r);
 
         // `outputAmount` is measured on the router's balance, so it is already
@@ -640,7 +644,7 @@ contract EswapAggregatorCertificationTest is AggregatorFixture {
             )
         });
 
-        vm.prank(trader);
+        vm.prank(solver);
         vm.expectRevert(EswapRouter.AggregatorRouteMismatch.selector);
         router.swapMultiPoolForAggregator(p, trader, r);
     }
@@ -652,7 +656,7 @@ contract EswapAggregatorCertificationTest is AggregatorFixture {
         EswapRouter.SwapParams memory p = _params(key, standardPoolKey, true, solver, 2.9 ether);
         EswapRouter.AggregatorRoute memory r = _route(key, true, address(proxy), 2.97 ether, 5, 2.9 ether);
 
-        vm.prank(trader);
+        vm.prank(solver);
         router.swapMultiPoolForAggregator(p, trader, r);
 
         assertEq(manager.unlockCount(), 2, "proxy unlock + router unlock");
@@ -677,7 +681,7 @@ contract EswapAggregatorCertificationTest is AggregatorFixture {
         EswapRouter.SwapParams memory p = _params(key, standardPoolKey, true, solver, 2.9 ether);
         EswapRouter.AggregatorRoute memory r = _route(key, true, address(proxy), 2.97 ether, 0, 2.9 ether);
 
-        vm.prank(trader);
+        vm.prank(solver);
         uint256 g = gasleft();
         router.swapMultiPoolForAggregator(p, trader, r);
         uint256 used = g - gasleft();
@@ -699,7 +703,7 @@ contract EswapAggregatorCertificationTest is AggregatorFixture {
 
         EswapRouter.SwapParams memory p = _params(key, standardPoolKey, true, solver, 2.9 ether);
         EswapRouter.AggregatorRoute memory r = _route(key, true, address(proxy), 2.97 ether, 0, 2.9 ether);
-        vm.prank(trader);
+        vm.prank(solver);
         router.swapMultiPoolForAggregator(p, trader, r);
 
         assertEq(router.erc20BorrowEscrow(solver, address(token0)), 0, "borrow drawn from escrow");
@@ -719,7 +723,7 @@ contract EswapAggregatorCertificationTest is AggregatorFixture {
 
         EswapRouter.SwapParams memory p = _params(key, standardPoolKey, true, solver, 2.9 ether);
         EswapRouter.AggregatorRoute memory r = _route(key, true, address(proxy), 2.97 ether, 0, 2.9 ether);
-        vm.prank(trader);
+        vm.prank(solver);
         router.swapMultiPoolForAggregator(p, trader, r);
 
         assertEq(router.erc20BorrowEscrow(solver, address(token0)), 2 ether, "only the unused bond remains");
@@ -766,7 +770,7 @@ contract EswapAggregatorCertificationTest is AggregatorFixture {
 
         EswapRouter.SwapParams memory p = _params(key, standardPoolKey, true, solver, 0);
         EswapRouter.AggregatorRoute memory r = _route(key, true, address(proxy), 2.97 ether, 0, 0);
-        vm.prank(trader);
+        vm.prank(solver);
         vm.expectRevert(abi.encodeWithSelector(EswapRouter.BorrowExceedsSolverNotionalCap.selector, 2 ether, 1 ether));
         router.swapMultiPoolForAggregator(p, trader, r);
     }
@@ -775,7 +779,7 @@ contract EswapAggregatorCertificationTest is AggregatorFixture {
         EswapRouter.SwapParams memory p = _params(key, standardPoolKey, true, solver, 0);
         p.deadline = block.timestamp - 1;
         EswapRouter.AggregatorRoute memory r = _route(key, true, address(proxy), 2 ether, 0, 0);
-        vm.prank(trader);
+        vm.prank(solver);
         vm.expectRevert(EswapRouter.DeadlineExpired.selector);
         router.swapMultiPoolForAggregator(p, trader, r);
     }
@@ -816,6 +820,7 @@ abstract contract LiquidationFixture is Test {
         hook = EswapMarginHook(payable(hookAddress));
 
         router = new EswapRouter(manager);
+        router.setTrustedHook(address(hook));
 
         key = PoolKey({
             currency0: Currency.wrap(address(token0)),
@@ -1276,6 +1281,7 @@ contract EswapSignatureCertificationTest is Test {
         hook = EswapMarginHook(payable(hookAddress));
 
         router = new EswapRouter(manager);
+        router.setTrustedHook(address(hook));
         ext = new EswapRouterExt(manager, address(router));
         router.setRouterExt(address(ext));
 
@@ -1304,6 +1310,12 @@ contract EswapSignatureCertificationTest is Test {
         vm.prank(solver);
         token0.approve(address(router), type(uint256).max);
         wallet.approveToken(address(token0), address(router), type(uint256).max);
+
+        // H-01: these intent tests relay through a third party (`relayer`), so the
+        // named solver must bond the borrow leg (margin 10 * (5-1) = 40 ether)
+        // in escrow. The signed intent replaces the whitelist, not solver consent.
+        vm.prank(solver);
+        router.depositBorrowEscrow(address(token0), 40 ether);
     }
 
     function _intent(uint256 nonce) internal view returns (EswapRouter.LendingIntent memory) {

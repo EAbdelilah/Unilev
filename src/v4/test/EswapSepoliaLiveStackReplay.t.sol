@@ -205,6 +205,10 @@ contract EswapSepoliaLiveStackReplay is Test, IUnlockCallback {
         RealIERC20(SEPOLIA_USDC).approve(address(router), type(uint256).max);
         vm.prank(SOLVER);
         RealIERC20(SEPOLIA_USDC).approve(address(settlement), type(uint256).max);
+        // H-01: the adapter relays the aggregator opens below, so the registered
+        // solver must bond the borrow leg (50 USDC margin at 2x) in escrow.
+        vm.prank(SOLVER);
+        router.depositBorrowEscrow(SEPOLIA_USDC, 50e6);
         vm.deal(trader, 5 ether);
 
         _seedLiquidity();

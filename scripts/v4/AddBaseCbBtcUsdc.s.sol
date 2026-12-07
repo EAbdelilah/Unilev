@@ -145,6 +145,12 @@ contract AddBaseCbBtcUsdc is Script {
         if (priceFeed.priceFeeds(CBBTC) != cbBtcFeed) {
             priceFeed.setPriceFeed(CBBTC, cbBtcFeed, CBBTC_FEED_DECIMALS);
         }
+        // [AUDIT S9-L03] cbBTC bounds wiring (env-configured; set before requireBounds).
+        uint256 maxAgeCbBtc = vm.envOr("MAX_ORACLE_AGE_CBBTC", uint256(0));
+        if (maxAgeCbBtc > 0) priceFeed.setMaxOracleAge(CBBTC, maxAgeCbBtc);
+        int256 minCbBtc = int256(vm.envOr("MIN_CBBTC_USD_8", uint256(0)));
+        int256 maxCbBtc = int256(vm.envOr("MAX_CBBTC_USD_8", uint256(0)));
+        if (minCbBtc > 0 && maxCbBtc > 0) priceFeed.setAnswerBounds(CBBTC, minCbBtc, maxCbBtc);
 
         // 3. Adapter + quoter registry, both swap directions. fee is the HOOK
         //    tier (3000), matching the WETH/USDC registration.

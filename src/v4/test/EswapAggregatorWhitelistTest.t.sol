@@ -57,6 +57,7 @@ contract EswapAggregatorWhitelistTest is BaseV4Test {
         hook = EswapMarginHook(payable(hookAddress));
 
         router = new EswapRouter(manager);
+        router.setTrustedHook(address(hook));
 
         key = PoolKey({
             currency0: Currency.wrap(address(token0)),
@@ -186,8 +187,13 @@ contract EswapAggregatorWhitelistTest is BaseV4Test {
         vm.prank(trader);
         token0.approve(address(router), type(uint256).max);
         token0.mint(solver, 100 ether);
-        vm.prank(solver);
+        vm.startPrank(solver);
         token0.approve(address(router), type(uint256).max);
+        // H-01: the trader-initiated fill draws the registered solver's ERC-20
+        // borrow, so bond that leg in escrow so the test reaches the route.value
+        // guard instead of stopping at solver authorization.
+        router.depositBorrowEscrow(address(token0), 1 ether);
+        vm.stopPrank();
 
         // Proxy can deliver the output leg.
         token1.mint(address(drainProxy), 100 ether);

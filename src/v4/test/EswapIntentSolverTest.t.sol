@@ -45,6 +45,7 @@ contract EswapIntentSolverTest is BaseV4Test {
         hook = EswapMarginHook(payable(hookAddress));
 
         router = new EswapRouter(manager);
+        router.setTrustedHook(address(hook));
 
         key = PoolKey({
             currency0: Currency.wrap(address(token0)),
@@ -124,6 +125,10 @@ contract EswapIntentSolverTest is BaseV4Test {
         vm.stopPrank();
         vm.startPrank(solver);
         token0.approve(address(router), type(uint256).max);
+        // [AUDIT H-01] A trader-signed intent authorises the TRADER's margin,
+        // not the solver's wallet. A relayer may submit, but the named solver
+        // must bond the borrow first; the intent still replaces the whitelist.
+        router.depositBorrowEscrow(address(token0), 40 ether);
         vm.stopPrank();
 
         _mockFill();
@@ -154,6 +159,8 @@ contract EswapIntentSolverTest is BaseV4Test {
         vm.stopPrank();
         vm.startPrank(solver);
         token0.approve(address(router), type(uint256).max);
+        // Third-party relay: H-01 requires the borrow to be escrow-bonded.
+        router.depositBorrowEscrow(address(token0), 40 ether);
         vm.stopPrank();
 
         _mockFill();
@@ -219,6 +226,8 @@ contract EswapIntentSolverTest is BaseV4Test {
         vm.stopPrank();
         vm.startPrank(solver);
         token0.approve(address(router), type(uint256).max);
+        // Third-party relay: bond enough for the first fill only.
+        router.depositBorrowEscrow(address(token0), 40 ether);
         vm.stopPrank();
 
         _mockFill();
@@ -226,6 +235,9 @@ contract EswapIntentSolverTest is BaseV4Test {
         router.swapWithIntent(_params(intent), trader, intent, sig);
 
         // Identical intent + signature cannot fill twice (nonce consumed).
+        // Re-bond so the replay is rejected by the nonce, not by escrow.
+        vm.prank(solver);
+        router.depositBorrowEscrow(address(token0), 40 ether);
         _mockFill();
         vm.expectRevert(EswapRouter.IntentAlreadyFilled.selector);
         vm.prank(relayer);
@@ -264,6 +276,8 @@ contract EswapIntentSolverTest is BaseV4Test {
 
     function test_Intentsolver_Erc20Escrow_TopUpFromTransferFrom() public {
         // Escrow covers HALF the borrow; the rest comes from a direct transferFrom.
+        // H-01: a third-party relayer cannot draw a solver wallet, so the solver
+        // itself must submit this fill for the top-up leg to be reachable.
         vm.startPrank(solver);
         token0.approve(address(router), type(uint256).max);
         router.depositBorrowEscrow(address(token0), 20 ether);
@@ -277,7 +291,7 @@ contract EswapIntentSolverTest is BaseV4Test {
         vm.stopPrank();
 
         _mockFill();
-        vm.prank(relayer);
+        vm.prank(solver);
         router.swapWithIntent(_params(intent), trader, intent, sig);
 
         assertEq(router.erc20BorrowEscrow(solver, address(token0)), 0, "escrow drained");
@@ -380,22 +394,37 @@ contract EswapIntentSolverTest is BaseV4Test {
         assertEq(token0.balanceOf(solver), 50 ether, "notional not re-pulled from the wallet at fill time");
     }
 
-    function test_CowSolverFunded_Whitelisted_StillWorksWithoutEscrow() public {
-        // Regression: the legacy governance-whitelist leg is unchanged.
+    function test_CowSolverFunded_WhitelistedSolverCaller_StillWorksWithoutEscrow() public {
+        // Regression: the legacy governance-whitelist leg is unchanged when the
+        // registered solver is the initiator. H-01 only blocks THIRD PARTIES from
+        // drawing a registered solver's wallet without an escrow bond.
         router.setSolverWhitelist(solver, true);
 
         vm.startPrank(solver);
         token0.approve(address(router), type(uint256).max);
         vm.stopPrank();
+
+        _mockFill();
+        vm.prank(solver);
+        router.swapMultiPoolForSolverFunded(_cowParams(), trader, solver);
+
+        (,, uint256 borrowed,,,,,,) = hook.positions(key.toId(), trader);
+        assertEq(borrowed, 40 ether);
+    }
+
+    function test_CowSolverFunded_WhitelistedSolver_ThirdPartyNoEscrow_Reverts() public {
+        // H-01: governance registration authorizes the solver, not every trader
+        // that wants to spend that solver's allowance. A third-party initiator
+        // must still bond the borrow in escrow.
+        router.setSolverWhitelist(solver, true);
+
         vm.prank(trader);
         token0.approve(address(router), type(uint256).max);
 
         _mockFill();
         vm.prank(trader);
+        vm.expectRevert(EswapRouter.SolverNotAuthorized.selector);
         router.swapMultiPoolForSolverFunded(_cowParams(), trader, trader);
-
-        (,, uint256 borrowed,,,,,,) = hook.positions(key.toId(), trader);
-        assertEq(borrowed, 40 ether);
     }
 
     function test_CowSolverFunded_EscrowSolver_RespectsNotionalCap() public {
@@ -468,11 +497,13 @@ contract EswapIntentSolverTest is BaseV4Test {
 
     function test_IntentSolver_NotionalCap_Enforced() public {
         // Cap the solver at 30 ether borrow per fill (below the 40 ether borrow
-        // this 10 ether @ 5x intent requires) — even a signed intent can't.
+        // this 10 ether @ 5x intent requires) - even a signed intent can't.
         router.setSolverNotionalCap(solver, 30 ether);
         EswapRouter.LendingIntent memory intent = _intent(11, block.timestamp + 1 hours, solver);
         bytes memory sig = _sign(intent, traderPrivateKey);
 
+        // Solver is the caller, so the cap (not escrow) is the binding check.
+        vm.prank(solver);
         vm.expectRevert(abi.encodeWithSelector(EswapRouter.BorrowExceedsSolverNotionalCap.selector, 40 ether, 30 ether));
         router.swapWithIntent(_params(intent), trader, intent, sig);
     }
@@ -487,6 +518,8 @@ contract EswapIntentSolverTest is BaseV4Test {
         vm.stopPrank();
         vm.startPrank(solver);
         token0.approve(address(router), type(uint256).max);
+        // Third-party relay: H-01 requires the borrow to be escrow-bonded.
+        router.depositBorrowEscrow(address(token0), 40 ether);
         vm.stopPrank();
 
         _mockFill();

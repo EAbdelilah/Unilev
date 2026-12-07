@@ -280,6 +280,11 @@ contract EswapBaseEnsoFullCycleForkTest is Test, IUnlockCallback {
         uint256 margin = notional / leverage;
         uint256 solverPrincipal = margin;
 
+        // H-01: the adapter relays the aggregator open, so the registered solver
+        // must bond the borrow leg before the third-party fill can draw it.
+        vm.prank(solver);
+        router.depositBorrowEscrow(BASE_USDC, solverPrincipal);
+
         EswapRouter.AggregatorRoute memory route = EswapRouter.AggregatorRoute({
             exchangeProxy: BaseEnsoRoute.EXCHANGE_PROXY,
             tokenIn: BaseEnsoRoute.TOKEN_IN,
@@ -363,6 +368,11 @@ contract EswapBaseEnsoFullCycleForkTest is Test, IUnlockCallback {
         uint8 leverage = 2;
         uint256 notional = BaseEnsoRoute.SELL_AMOUNT;
         uint256 margin = notional / leverage;
+
+        // H-01: the adapter relays the aggregator open, so the registered solver
+        // must bond the borrow leg before the third-party fill can draw it.
+        vm.prank(solver);
+        router.depositBorrowEscrow(BASE_USDC, margin * uint256(leverage - 1));
 
         EswapRouter.AggregatorRoute memory route = EswapRouter.AggregatorRoute({
             exchangeProxy: BaseEnsoRoute.EXCHANGE_PROXY,

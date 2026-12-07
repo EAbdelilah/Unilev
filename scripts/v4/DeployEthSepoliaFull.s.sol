@@ -199,6 +199,8 @@ contract DeployEthSepoliaFull is Script {
 
             // 4. Deploy router + auxiliary stack.
             router = new EswapRouter(IPoolManager(address(pm)));
+            // [AUDIT C-01] Pin opens to the one real hook.
+            router.setTrustedHook(address(hook));
             console.log(string.concat("Router: ", vm.toString(address(router))));
             EswapRouterExt routerExt = new EswapRouterExt(IPoolManager(address(pm)), address(router));
             console.log(string.concat("RouterExt: ", vm.toString(address(routerExt))));

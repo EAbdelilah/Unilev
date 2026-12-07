@@ -109,6 +109,8 @@ contract EswapRouterExt is Ownable2Step {
 
     // H-4: JIT swapper opt-in — swappers must approve JIT spot swaps
     mapping(address => bool) public jitApprovedSwappers;
+    // [AUDIT S9-H01] Solver-consent nonce replay protection for JIT fills.
+    mapping(address => mapping(uint256 => bool)) public usedJitSolverNonce;
 
     // [AUDIT HIGH-2] JIT fill-price floor. `JITSpotParams.minSolverOutput` is
     // useless as a guard: `executeJITSpotSwap` forces the caller to be the
@@ -139,6 +141,9 @@ contract EswapRouterExt is Ownable2Step {
     error JitOraclePriceUnavailable();
     error JitNativeCurrencyUnsupported();
     error NativeInsufficient();
+    error HookMismatch();
+    error InvalidJITSolverSignature();
+    error JITNonceUsed();
 
     /// @dev [AUDIT F-01] The floor can be tightened but never disabled: `0` is
     ///      rejected, so there is no configuration that re-opens the drain.
@@ -277,6 +282,10 @@ error NativePayoutFailed();
         "CrossChainOrder(address settlementContract,address swapper,uint256 nonce,uint32 originChainId,uint32 initiateDeadline,uint32 fillDeadline,bytes orderData)"
     );
 
+    bytes32 public constant JIT_SPOT_TYPEHASH = keccak256(
+        "JITSpotConsent(bytes32 poolId,bool zeroForOne,int256 amountSpecified,address solver,uint256 solverOutput,uint256 minSolverOutput,address swapper,uint256 deadline,uint256 nonce)"
+    );
+
     // ─── JIT / atomic types ──────────────────────────────────────────────────
 
     struct AtomicMarginParams {
@@ -296,6 +305,9 @@ error NativePayoutFailed();
         // [FIX H-5] Minimum acceptable solver output for slippage protection against malicious solvers
         uint256 minSolverOutput;
         address swapper;
+        // [AUDIT S9-H01] Solver consent + replay protection.
+        uint256 deadline;
+        uint256 nonce;
     }
 
     constructor(IPoolManager _manager, address _domainRouter) Ownable(msg.sender) {
@@ -459,7 +471,7 @@ error NativePayoutFailed();
     ///      surplus beyond the input amount is refunded to the swapper. A native
     ///      OUTPUT leg still reverts (the solver would have to supply ETH, which
     ///      `transferFrom` cannot do).
-    function executeJITSpotSwap(JITSpotParams calldata params) external payable returns (bytes memory) {
+    function executeJITSpotSwap(JITSpotParams calldata params, bytes calldata solverSignature) external payable returns (bytes memory) {
         // [AUDIT HIGH-1] The committed JIT deltas pull `params.swapper`'s input
         // tokens and pay them `solverOutput`. Requiring the CALLER to be the
         // swapper closes the drain: previously ANY address could name an
@@ -470,7 +482,7 @@ error NativePayoutFailed();
         // liquidity provider, not an arbitrary attacker address.
         require(msg.sender == params.swapper, "Only swapper can execute JIT");
         require(router.registeredSolvers(params.solver), "JIT solver not whitelisted");
-        return manager.unlock(abi.encode(CallType.JIT_SPOT, params, msg.value));
+        return manager.unlock(abi.encode(CallType.JIT_SPOT, params, msg.value, solverSignature));
     }
 
     // ─── Best-route (P2#7, relocated from EswapRouter for EIP-170) ──────────
@@ -726,9 +738,9 @@ error NativePayoutFailed();
                 abi.decode(data, (CallType, AtomicMarginParams, address));
             return _atomicMarginCallback(params, trader);
         } else if (callType == CallType.JIT_SPOT) {
-            (, JITSpotParams memory params, uint256 ethAttached) =
-                abi.decode(data, (CallType, JITSpotParams, uint256));
-            return _jitSpotCallback(params, ethAttached);
+            (, JITSpotParams memory params, uint256 ethAttached, bytes memory solverSignature) =
+                abi.decode(data, (CallType, JITSpotParams, uint256, bytes));
+            return _jitSpotCallback(params, ethAttached, solverSignature);
         }
         return "";
     }
@@ -818,9 +830,41 @@ error NativePayoutFailed();
         return abi.encode(profit);
     }
 
-    function _jitSpotCallback(JITSpotParams memory params, uint256 ethAttached) internal returns (bytes memory) {
+    function hashJITSpotConsent(JITSpotParams memory params) public pure returns (bytes32) {
+        return keccak256(
+            abi.encode(
+                JIT_SPOT_TYPEHASH,
+                PoolId.unwrap(params.key.toId()),
+                params.zeroForOne,
+                params.amountSpecified,
+                params.solver,
+                params.solverOutput,
+                params.minSolverOutput,
+                params.swapper,
+                params.deadline,
+                params.nonce
+            )
+        );
+    }
+
+    function _jitSpotCallback(JITSpotParams memory params, uint256 ethAttached, bytes memory solverSignature) internal returns (bytes memory) {
         // H-4 FIX: Require swapper to be JIT-approved
         require(jitApprovedSwappers[params.swapper], "Swapper not JIT-approved");
+        // [AUDIT S9-H01] JIT must only run against the governance-trusted hook;
+        // otherwise an approved swapper could route a malicious hook and drain a
+        // solver's standing allowance via the settleFor/clearJITDelta flow.
+        address trusted = router.trustedHook();
+        if (trusted == address(0) || address(params.key.hooks) != trusted) revert HookMismatch();
+
+        // [AUDIT S9-H01] Solver must explicitly consent to this exact fill (no
+        // passive allowance drain by an approved swapper at oracle-lag prices).
+        if (block.timestamp > params.deadline) revert DeadlineExpired();
+        if (usedJitSolverNonce[params.solver][params.nonce]) revert JITNonceUsed();
+        bytes32 digest = keccak256(abi.encodePacked("\x19\x01", DOMAIN_SEPARATOR, hashJITSpotConsent(params)));
+        if (!SignatureChecker.isValidSignatureNow(params.solver, digest, solverSignature)) {
+            revert InvalidJITSolverSignature();
+        }
+        usedJitSolverNonce[params.solver][params.nonce] = true;
 
         Currency input = params.zeroForOne ? params.key.currency0 : params.key.currency1;
         Currency output = params.zeroForOne ? params.key.currency1 : params.key.currency0;

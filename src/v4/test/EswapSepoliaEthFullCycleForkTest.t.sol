@@ -149,6 +149,7 @@ contract EswapSepoliaEthFullCycleForkTest is Test, IUnlockCallback {
         deployCodeTo("EswapMarginHook.sol:EswapMarginHook", abi.encode(address(pm), address(priceFeed), _hookLogic, _hookLogic2, address(this)), hookAddr);
         hook = EswapMarginHook(payable(hookAddr));
         router = new EswapRouter(IPoolManager(address(pm)));
+        router.setTrustedHook(address(hook));
         hook.setRouterAndMinCollateralUsd(address(router), 0);
         router.setSolverWhitelist(solver, true);
 
@@ -318,6 +319,11 @@ contract EswapSepoliaEthFullCycleForkTest is Test, IUnlockCallback {
         require(quote > 0, "quote must be positive on the 11155111 mirror stack");
         uint256 minOut = uint256(uint128(quote)) * 95 / 100;
         uint256 solverPrincipal = margin * uint256(leverage - 1);
+
+        // H-01: the adapter relays the aggregator open, so the registered solver
+        // must bond the borrow leg before the third-party fill can draw it.
+        vm.prank(solver);
+        router.depositBorrowEscrow(SEPOLIA_USDC, solverPrincipal);
 
         uint256 traderStart = RealIERC20(SEPOLIA_USDC).balanceOf(trader);
 

@@ -79,6 +79,7 @@ contract EswapAtomicMarginTest is BaseV4Test {
         hook = EswapMarginHook(payable(hookAddress));
 
         router = new EswapRouter(atomicManager);
+        router.setTrustedHook(address(hook));
         ext = new EswapRouterExt(atomicManager, address(router));
 
         key = PoolKey({

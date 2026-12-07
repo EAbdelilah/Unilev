@@ -66,6 +66,7 @@ contract EswapInsuranceYieldTest is Test {
         realHook = EswapMarginHook(payable(realHookAddr));
 
         router = new EswapRouter(IPoolManager(address(realManager)));
+        router.setTrustedHook(address(realHook));
         realHook.setRouterAndMinCollateralUsd(address(router), 0);
 
         RealPoolKey memory hookRealKey = RealPoolKey({
@@ -203,6 +204,7 @@ contract EswapInsuranceYieldTest is Test {
         // staked LP position earns fees. Solver pre-funded, 2x leverage.
         address solver = makeAddr("solver");
         router.setSolverWhitelist(solver, true);
+        router.setExecutorWhitelist(solver, true);
         token0.transfer(solver, 10_000 ether);
         vm.startPrank(solver);
         token0.approve(address(router), type(uint256).max);
@@ -218,8 +220,8 @@ contract EswapInsuranceYieldTest is Test {
             deadline: block.timestamp + 15 minutes,
             minAmountOut: 0
         });
-        vm.prank(trader);
-        router.swapMultiPool(sp);
+        vm.prank(solver);
+        router.swapMultiPoolFor(sp, trader);
 
         // Unstake: principal + fees flow back into claim-backed insurance funds.
         realHook.insuranceUnstake(hookLocalKey, stakedLiq);

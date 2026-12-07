@@ -10,6 +10,7 @@ contract EswapQuoterTest is BaseV4Test {
     function setUp() public override {
         super.setUp();
         router = new EswapRouter(manager);
+        router.setTrustedHook(address(hook));
         hook.setRouterAndMinCollateralUsd(address(router), 0);
     }
 

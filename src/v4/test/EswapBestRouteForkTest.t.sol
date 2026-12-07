@@ -153,6 +153,7 @@ contract EswapBestRouteForkTest is Test, IUnlockCallback {
         deployCodeTo("EswapMarginHook.sol:EswapMarginHook", abi.encode(address(pm), address(priceFeed), _hookLogic, _hookLogic2, address(this)), hookAddr);
         hook = EswapMarginHook(payable(hookAddr));
         router = new EswapRouter(IPoolManager(address(pm)));
+        router.setTrustedHook(address(hook));
         ext = new EswapRouterExt(IPoolManager(address(pm)), payable(address(router)));
         mock = new MockAggregatorExchange();
 
@@ -204,6 +205,10 @@ contract EswapBestRouteForkTest is Test, IUnlockCallback {
         RealIERC20(MAINNET_USDC).approve(address(router), type(uint256).max);
         vm.prank(solver);
         RealIERC20(MAINNET_USDC).approve(address(router), type(uint256).max);
+        // H-01: the executor relays the standard/aggregator open, so the
+        // registered solver must bond the borrow leg (MARGIN at 2x).
+        vm.prank(solver);
+        router.depositBorrowEscrow(MAINNET_USDC, MARGIN);
         // The mock must hold the OUTPUT token to pay real fills.
         deal(MAINNET_WETH, address(mock), 100 ether);
 

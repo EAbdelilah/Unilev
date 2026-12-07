@@ -32,6 +32,7 @@ contract EswapEmergencyPauseTest is BaseV4Test {
         hook = EswapMarginHook(payable(hookAddress));
 
         router = new EswapRouter(manager);
+        router.setTrustedHook(address(hook));
 
         key = PoolKey({
             currency0: Currency.wrap(address(token0)),
@@ -63,6 +64,9 @@ contract EswapEmergencyPauseTest is BaseV4Test {
 
         vm.startPrank(solver);
         token0.approve(address(router), type(uint256).max);
+        // H-01: the trader-initiated opens below draw a registered solver's
+        // wallet, so the solver must bond the borrow leg first.
+        router.depositBorrowEscrow(address(token0), 40 ether);
         vm.stopPrank();
     }
 

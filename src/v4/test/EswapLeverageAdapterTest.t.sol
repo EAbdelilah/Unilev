@@ -52,6 +52,7 @@ contract EswapLeverageAdapterTest is BaseV4Test {
         hook = EswapMarginHook(payable(hookAddress));
 
         router = new EswapRouter(manager);
+        router.setTrustedHook(address(hook));
         adapter = new EswapLeverageAdapter(router);
         quoter = new EswapLeverageQuoter(router);
         // [AUDIT CRIT-4] The adapter relays swapMultiPoolFor for its recipient.
@@ -88,6 +89,9 @@ contract EswapLeverageAdapterTest is BaseV4Test {
 
         vm.startPrank(solver);
         token0.approve(address(router), type(uint256).max);
+        // H-01: the adapter relays the fill, so the registered solver must bond
+        // the borrow leg (max 40 ether at 5x on a 10 ether margin) in escrow.
+        router.depositBorrowEscrow(address(token0), 40 ether);
         vm.stopPrank();
 
         // [AUDIT F-02] The adapter only lets the recipient (or an executor the
@@ -198,6 +202,8 @@ contract EswapLeverageAdapterTest is BaseV4Test {
         token0.mint(backup, 100 ether);
         vm.startPrank(backup);
         token0.approve(address(router), type(uint256).max);
+        // H-01: the adapter relays, so the backup solver must bond its borrow.
+        router.depositBorrowEscrow(address(token0), 40 ether);
         vm.stopPrank();
         adapter.setBackupSolver(backup);
         router.setSolverWhitelist(solver, false);

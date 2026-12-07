@@ -23,7 +23,7 @@ import {EswapMarginHookLogic3} from "../../src/v4/EswapMarginHookLogic3.sol";
 import {IPriceFeedLogic} from "../../src/v4/EswapMarginHookLogicStorage.sol";
 import {EswapMarginLib} from "../../src/v4/EswapMarginLib.sol";
 import {EswapRouter} from "../../src/v4/EswapRouter.sol";
-import {EswapRouterExt} from "../../src/v4/EswapRouterExt.sol";
+import {EswapRouterExt, IPriceFeedForTrigger} from "../../src/v4/EswapRouterExt.sol";
 import {EswapLiquidationKeeper} from "../../src/v4/EswapLiquidationKeeper.sol";
 import {EswapLeverageAdapter} from "../../src/v4/EswapLeverageAdapter.sol";
 import {EswapLeverageQuoter} from "../../src/v4/EswapLeverageQuoter.sol";
@@ -304,12 +304,16 @@ contract RedeployBaseFull is Script {
 
         // --- 4. Router + execution stack ------------------------------------
         EswapRouter router = new EswapRouter(IPoolManager(address(pm)));
+        // [AUDIT C-01] Pin opens to the one real hook.
+        router.setTrustedHook(address(hook));
         console.log("Router:", address(router));
 
         EswapRouterExt routerExt = new EswapRouterExt(IPoolManager(address(pm)), address(router));
         console.log("RouterExt:", address(routerExt));
         router.setRouterExt(address(routerExt));
         router.setExecutorWhitelist(address(routerExt), true);
+        // [AUDIT S9-L03] Trigger/JIT oracle must be wired on fresh deploys.
+        routerExt.setTriggerPriceFeed(IPriceFeedForTrigger(priceFeedAddr));
 
         EswapLiquidationKeeper keeper = new EswapLiquidationKeeper(address(hook), address(router));
         console.log("LiquidationKeeper:", address(keeper));
@@ -428,6 +432,14 @@ contract RedeployBaseFull is Script {
 
         address uniswapX = _deployUniswapX(router);
         address fusion = _deployFusion(router);
+        // [AUDIT S9-L03/N-05] Settlement rails that open on behalf of traders
+        // must be whitelisted for solver-funded opens.
+        if (uniswapX != address(0) && !router.settlementWhitelist(uniswapX)) {
+            router.setSettlementWhitelist(uniswapX, true);
+        }
+        if (fusion != address(0) && !router.settlementWhitelist(fusion)) {
+            router.setSettlementWhitelist(fusion, true);
+        }
 
         // --- 9. Demand side: aggregator proxies -----------------------------
         _allow(router, AGG_0X_ALLOWANCE_HOLDER, "0x AllowanceHolder");

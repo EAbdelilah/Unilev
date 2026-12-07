@@ -138,8 +138,21 @@ contract PriceFeed {
     /// @notice Legacy 2-param overload — derives the feed decimals on-chain when
     ///         possible, falling back to 8-decimal USD feeds.
     function setPriceFeed(address token, address feed) external onlyOwner {
+        // [AUDIT M-06] A live feed whose `decimals()` cannot be read is now
+        // REJECTED instead of silently defaulting to 8: that default scales
+        // every collateral/liquidation/OI valuation by 10**|actual-8|. The
+        // fallback is only retained for codeless placeholders and feeds that
+        // explicitly report 0.
+        uint8 d = 8;
+        if (feed.code.length > 0) {
+            try AggregatorV3Interface(feed).decimals() returns (uint8 actual) {
+                if (actual != 0) d = actual;
+            } catch {
+                revert("PriceFeed: feed decimals unavailable");
+            }
+        }
         priceFeeds[token] = feed;
-        feedDecimals[token] = _feedDecimalsOrDefault(feed, 8);
+        feedDecimals[token] = d;
     }
 
     /// @dev Reverts when a live feed reports different decimals than `expected`.

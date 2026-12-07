@@ -101,7 +101,8 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
         PoolKey memory lpPool = _rehypothecationPool(key.toId(), key);
         (, int24 currentTick,,) = _slot0(lpPool.toId());
         bool isCurrency0 = Currency.unwrap(_collateralCurrency(pos, key)) == Currency.unwrap(key.currency0);
-        (int24 tickLower, int24 tickUpper) = _deploymentTicks(currentTick, key.tickSpacing, isCurrency0);
+        // [AUDIT S9-H02] Use the LP pool's tickSpacing (not the hook key's).
+        (int24 tickLower, int24 tickUpper) = _deploymentTicks(currentTick, lpPool.tickSpacing, isCurrency0);
 
         uint160 sqrtLower = TickMath.getSqrtRatioAtTick(tickLower);
         uint160 sqrtUpper = TickMath.getSqrtRatioAtTick(tickUpper);
@@ -414,6 +415,9 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
             revert NoPayoutCredit();
         }
         payoutCredits[msg.sender][currency] = 0;
+        // [AUDIT S9-C01] Release the raw-token reserve backing this credit.
+        uint256 total = payoutCreditsTotal[currency];
+        payoutCreditsTotal[currency] = total > amount ? total - amount : 0;
         // [AUDIT N-03] Honour the configured redirect for ALREADY-CREDITED
         // balances, exactly as `_payOrCredit` does for fresh payouts and as
         // `setPayoutRedirect` documents. Otherwise a blacklisted account could
@@ -469,11 +473,17 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
         int24 r = currentTick % spacing;
         if (r != 0 && currentTick < 0) q -= 1;
         int24 floorGrid = q * spacing;
-        int24 ceilGrid = (r != 0) ? floorGrid + spacing : floorGrid;
+        // [AUDIT S9-H02] For token0-only deployment the range must sit strictly
+        // above currentTick so the LP is single-sided in currency0. Using
+        // floorGrid when r==0 placed tickLower == currentTick, which makes PM
+        // demand a token1 contribution.
         if (isCurrency0) {
-            return (ceilGrid, ceilGrid + spacing * 10);
+            int24 lowerTick = floorGrid + spacing;
+            return (lowerTick, lowerTick + spacing * 10);
         }
-        return (floorGrid - spacing * 10, floorGrid);
+        // Token1-only: range sits at/below the grid so current price is above it.
+        int24 upperTick = (r != 0) ? floorGrid + spacing : floorGrid;
+        return (upperTick - spacing * 10, upperTick);
     }
 
     function _rehypothecationPool(PoolId poolId, PoolKey calldata key) internal view returns (PoolKey memory) {
@@ -522,25 +532,46 @@ function _isLong(PoolKey calldata key, Currency boughtCurrency) internal view re
 
     function _settleTransientDebt(Currency currency, uint256 amount) internal {
         uint256 claimId = uint256(uint160(Currency.unwrap(currency)));
-        // [FIX FEE-BACKING] Burn only the burnable surplus (held minus the
-        // fee/insurance obligation floor); the rest settles from held tokens.
-        // Burning the full held balance here drained protocol-fee backing and
-        // made `withdrawProtocolFee` underflow (Panic 0x11).
-        uint256 fromClaims = _burnableClaims(currency);
-        if (fromClaims > amount) fromClaims = amount;
-        if (fromClaims > 0) {
-            manager.burn(address(this), claimId, fromClaims);
+        // [AUDIT S9-C01] Prefer free raw tokens (e.g. PM-take proceeds from an
+        // LP unwind) so we do not strand them, but NEVER spend raw tokens that
+        // back F-08 payout credits. Burn claims only as a fallback, and never
+        // burn insurance/protocol-fee backing.
+        uint256 rawBal = NativeTokens.isNative(currency)
+            ? address(this).balance
+            : IERC20(Currency.unwrap(currency)).balanceOf(address(this));
+        uint256 rawReserved = payoutCreditsTotal[currency];
+        uint256 fromRaw = rawBal > rawReserved ? rawBal - rawReserved : 0;
+        if (fromRaw > amount) fromRaw = amount;
+
+        uint256 remaining = amount - fromRaw;
+        uint256 fromClaims = 0;
+        if (remaining > 0) {
+            fromClaims = _burnableClaims(currency);
+            if (fromClaims > remaining) fromClaims = remaining;
+            if (fromClaims > 0) {
+                manager.burn(address(this), claimId, fromClaims);
+            }
         }
-        if (fromClaims < amount) {
-            _settleToManager(currency, amount - fromClaims);
+        uint256 rawToSettle = fromRaw + (remaining - fromClaims);
+        if (rawToSettle > 0) {
+            _settleToManager(currency, rawToSettle);
         }
     }
 
-    /// @dev Claims the hook may legitimately burn: ERC-6909 balance minus the
-    ///      PROTOCOL-FEE reservation. Fees are retained revenue with no burn
-    ///      site; insurance entries are intentionally excluded (designed to be
-    ///      consumed/moved).
+    /// @dev Claims the hook may legitimately burn during transient settlement:
+    ///      ERC-6909 balance minus protocol-fee and insurance-fund reservations.
+    ///      [AUDIT S9-C01] Insurance is excluded (it must only move via explicit
+    ///      insurance flows/shortfall coverage), preventing LP unwind/rebalance
+    ///      from consuming insurance backing and stranding raw tokens.
     function _burnableClaims(Currency currency) internal view returns (uint256) {
+        uint256 held = manager.balanceOf(address(this), uint256(uint160(Currency.unwrap(currency))));
+        uint256 reserved = protocolFees[currency] + insuranceFund[currency];
+        return held > reserved ? held - reserved : 0;
+    }
+
+    /// @dev Claims burnable for explicit insurance shortfall coverage. Excludes
+    ///      protocol fees only; insurance claims are intentionally burnable here.
+    function _burnableInsuranceClaims(Currency currency) internal view returns (uint256) {
         uint256 held = manager.balanceOf(address(this), uint256(uint160(Currency.unwrap(currency))));
         uint256 reserved = protocolFees[currency];
         return held > reserved ? held - reserved : 0;
@@ -816,11 +847,27 @@ function _isLong(PoolKey calldata key, Currency boughtCurrency) internal view re
         emit BaseCurrencySet(poolId, currency);
     }
 
+    /// @dev [AUDIT M-01] Two-step handoff: this only names the successor; the
+    ///      successor must call `acceptOwnership`. A typo or a phished call no
+    ///      longer gives the hook away irreversibly.
     function transferOwnership(address newOwner) external {
         if (msg.sender != owner) revert NotOwner();
         if (newOwner == address(0)) revert ZeroAddress();
-        owner = newOwner;
+        pendingOwner = newOwner;
+        emit OwnershipTransferStarted(owner, newOwner);
     }
+
+    /// @dev [AUDIT M-01] Completes a previously started ownership transfer.
+    function acceptOwnership() external {
+        if (msg.sender != pendingOwner) revert NotOwner();
+        address oldOwner = owner;
+        owner = msg.sender;
+        pendingOwner = address(0);
+        emit OwnershipTransferred(oldOwner, msg.sender);
+    }
+
+    event OwnershipTransferStarted(address indexed previousOwner, address indexed newOwner);
+    event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
 
     function setLiquidatorIncentiveBps(uint256 bps) external {
         if (msg.sender != owner) revert NotOwner();

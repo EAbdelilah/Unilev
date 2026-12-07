@@ -39,8 +39,10 @@ contract EswapTimelockTest is Test {
 
         timelock = new EswapTimelock(address(hook), admin, DELAY);
 
-        // Transfer hook ownership to timelock
+        // [AUDIT M-01] Two-step handover: name the timelock, then accept from it.
         EswapMarginHookLogic(payable(address(hook))).transferOwnership(address(timelock));
+        vm.prank(address(timelock));
+        EswapMarginHookLogic(payable(address(hook))).acceptOwnership();
 
         ERC20Mock token0 = new ERC20Mock("T0", "T0");
         ERC20Mock token1 = new ERC20Mock("T1", "T1");

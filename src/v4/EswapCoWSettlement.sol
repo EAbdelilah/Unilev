@@ -151,6 +151,11 @@ contract EswapCoWSettlement is CowSigning {
 
     event OrderFilled(bytes orderUid, address indexed owner, address indexed solver, uint256 margin, uint8 leverage);
     event BatchFillComplete(uint256 filled, uint256 failed);
+    /// @dev [AUDIT M-05] A batch entry that reverted is surfaced with its index
+    ///      and revert selector, so operators can diagnose a failed fill instead
+    ///      of only seeing the aggregate counter. Reason bytes are deliberately
+    ///      not copied: a hostile order payload could otherwise bloat logs.
+    event OrderFillFailed(uint256 indexed index, bytes4 indexed reason);
 
     /// @param _router          The EswapRouter executing the fill.
     /// @param _gpv2Settlement  The canonical CoW GPv2Settlement address.
@@ -196,12 +201,14 @@ contract EswapCoWSettlement is CowSigning {
             // self-call only for orders that passed this gate.
             if (params[i].solver != msg.sender) {
                 failed++;
+                emit OrderFillFailed(i, SolverNotCaller.selector);
                 continue;
             }
             try this.fillOrder(orders[i], schemes[i], signatures[i], params[i]) returns (address) {
                 count++;
-            } catch {
+            } catch (bytes memory reason) {
                 failed++;
+                emit OrderFillFailed(i, _selectorOf(reason));
             }
         }
         emit BatchFillComplete(count, failed);
@@ -334,6 +341,20 @@ contract EswapCoWSettlement is CowSigning {
     }
 
     // ─── Off-chain helpers / resolvability ────────────────────────────────
+
+    /// @dev [AUDIT M-05] Extract a 4-byte selector from a caught revert payload.
+    ///      Empty reverts map to `bytes4(0)` so the log still distinguishes the
+    ///      no-data case from an ABI-encoded custom error.
+    function _selectorOf(bytes memory reason) internal pure returns (bytes4) {
+        if (reason.length >= 4) {
+            bytes4 sel;
+            assembly {
+                sel := mload(add(reason, 0x20))
+            }
+            return sel;
+        }
+        return bytes4(0);
+    }
 
     /// @notice EIP-712 order digest for the canonical CoW domain.
     function hashOrder(CowOrder.Data calldata order) external view returns (bytes32) {

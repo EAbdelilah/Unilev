@@ -81,6 +81,7 @@ contract RehypothecationForkTest is Test {
         newHookAddr = address(newHook);
 
         newRouter = new EswapRouter(IPoolManager(PM));
+        newRouter.setTrustedHook(address(newHook));
         newHook.setRouterAndMinCollateralUsd(address(newRouter), 0);
         EswapMarginHookLogic(payable(address(newHook))).setTokenDecimals(USDC, 6);
         newRouter.setSolverWhitelist(solver, true);

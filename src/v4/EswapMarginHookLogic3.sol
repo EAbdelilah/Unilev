@@ -288,7 +288,10 @@ contract EswapMarginHookLogic3 is BaseHook, EswapMarginHookLogicStorage {
                 uint256 covered = coverable > insuranceFund[debtCurrency] ? insuranceFund[debtCurrency] : coverable;
                 // [FIX FEE-BACKING] Cap at burnable claims (excludes fee/insurance
                 // reservation) so insurance coverage never eats fee backing.
-                uint256 claimsHeld = _burnableClaims(debtCurrency);
+                                // [AUDIT S9-C01] Use insurance-burnable claims (excludes protocol fees
+                // only). _burnableClaims() excludes insurance too and is meant for
+                // transient settlement; using it here would block coverage.
+                uint256 claimsHeld = _burnableInsuranceClaims(debtCurrency);
                 if (covered > claimsHeld) covered = claimsHeld;
                 insuranceFund[debtCurrency] -= covered;
                 if (covered > 0) {
@@ -520,6 +523,7 @@ contract EswapMarginHookLogic3 is BaseHook, EswapMarginHookLogicStorage {
         }
         if (!success) {
             payoutCredits[to][currency] += amount;
+            payoutCreditsTotal[currency] += amount;
             emit PayoutDeferred(to, currency, amount);
         }
     }
@@ -699,20 +703,46 @@ contract EswapMarginHookLogic3 is BaseHook, EswapMarginHookLogicStorage {
 
     function _settleTransientDebt(Currency currency, uint256 amount) internal {
         uint256 claimId = uint256(uint160(Currency.unwrap(currency)));
-        // [FIX FEE-BACKING] Never burn below the ledgered obligation floor.
-        uint256 fromClaims = _burnableClaims(currency);
-        if (fromClaims > amount) fromClaims = amount;
-        if (fromClaims > 0) {
-            manager.burn(address(this), claimId, fromClaims);
+        // [AUDIT S9-C01] Prefer free raw tokens (e.g. PM-take proceeds from an
+        // LP unwind) so we do not strand them, but NEVER spend raw tokens that
+        // back F-08 payout credits. Burn claims only as a fallback, and never
+        // burn insurance/protocol-fee backing.
+        uint256 rawBal = NativeTokens.isNative(currency)
+            ? address(this).balance
+            : IERC20(Currency.unwrap(currency)).balanceOf(address(this));
+        uint256 rawReserved = payoutCreditsTotal[currency];
+        uint256 fromRaw = rawBal > rawReserved ? rawBal - rawReserved : 0;
+        if (fromRaw > amount) fromRaw = amount;
+
+        uint256 remaining = amount - fromRaw;
+        uint256 fromClaims = 0;
+        if (remaining > 0) {
+            fromClaims = _burnableClaims(currency);
+            if (fromClaims > remaining) fromClaims = remaining;
+            if (fromClaims > 0) {
+                manager.burn(address(this), claimId, fromClaims);
+            }
         }
-        if (fromClaims < amount) {
-            _settleToManager(currency, amount - fromClaims);
+        uint256 rawToSettle = fromRaw + (remaining - fromClaims);
+        if (rawToSettle > 0) {
+            _settleToManager(currency, rawToSettle);
         }
     }
 
-    /// @dev Claims the hook may legitimately burn: its ERC-6909 balance minus the
-    ///      PROTOCOL-FEE reservation (mirrors Logic1/Logic2).
+    /// @dev Claims the hook may legitimately burn during transient settlement:
+    ///      ERC-6909 balance minus protocol-fee and insurance-fund reservations.
+    ///      [AUDIT S9-C01] Insurance is excluded (it must only move via explicit
+    ///      insurance flows/shortfall coverage), preventing LP unwind/rebalance
+    ///      from consuming insurance backing and stranding raw tokens.
     function _burnableClaims(Currency currency) internal view returns (uint256) {
+        uint256 held = manager.balanceOf(address(this), uint256(uint160(Currency.unwrap(currency))));
+        uint256 reserved = protocolFees[currency] + insuranceFund[currency];
+        return held > reserved ? held - reserved : 0;
+    }
+
+    /// @dev Claims burnable for explicit insurance shortfall coverage. Excludes
+    ///      protocol fees only; insurance claims are intentionally burnable here.
+    function _burnableInsuranceClaims(Currency currency) internal view returns (uint256) {
         uint256 held = manager.balanceOf(address(this), uint256(uint160(Currency.unwrap(currency))));
         uint256 reserved = protocolFees[currency];
         return held > reserved ? held - reserved : 0;

@@ -128,6 +128,7 @@ contract ExternalSolverZeroTreasuryTest is Test, IUnlockCallback {
         hook = EswapMarginHook(payable(hookAddr));
 
         router = new EswapRouter(IPoolManager(BASE_PM));
+        router.setTrustedHook(address(hook));
         settlement = new EswapCoWSettlement(router, GPV2_SETTLEMENT);
 
         hook.setRouterAndMinCollateralUsd(address(router), 0);

@@ -48,6 +48,7 @@ contract EswapTriggerOrderTest is BaseV4Test {
         hook = EswapMarginHook(payable(hookAddress));
 
         router = new EswapRouter(manager);
+        router.setTrustedHook(address(hook));
         ext = new EswapRouterExt(manager, address(router));
         router.setRouterExt(address(ext));
 

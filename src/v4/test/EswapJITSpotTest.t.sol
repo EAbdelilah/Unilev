@@ -47,9 +47,17 @@ contract EswapJITSpotTest is Test {
     PoolKey public key;
 
     address swapper = address(0xAAAA);
-    address solver = address(0xBBBB);
+    uint256 solverPk = 0xB0B;
+    address solver;
+
+    function _signJIT(EswapRouterExt.JITSpotParams memory params) internal view returns (bytes memory sig) {
+        bytes32 digest = keccak256(abi.encodePacked("\x19\x01", ext.DOMAIN_SEPARATOR(), ext.hashJITSpotConsent(params)));
+        (uint8 v, bytes32 r, bytes32 ss) = vm.sign(solverPk, digest);
+        sig = abi.encodePacked(r, ss, v);
+    }
 
     function setUp() public {
+        solver = vm.addr(solverPk);
         manager = new PoolManagerRealTokenMock();
         PriceFeedMockJIT priceFeed = new PriceFeedMockJIT();
 
@@ -71,6 +79,7 @@ contract EswapJITSpotTest is Test {
         });
 
         router = new EswapRouter(manager);
+        router.setTrustedHook(address(hook));
         ext = new EswapRouterExt(manager, address(router));
         router.setRouterExt(address(ext));
         hook.setRouterAndMinCollateralUsd(address(router), 0);
@@ -113,11 +122,13 @@ contract EswapJITSpotTest is Test {
             solver: solver,
             solverOutput: amountOut,
             minSolverOutput: 0, // No min in test
-            swapper: swapper
+            swapper: swapper,
+            deadline: block.timestamp + 600,
+            nonce: uint256(keccak256(abi.encodePacked(address(this), block.number))) % 100000 + 1
         });
 
         vm.prank(swapper);
-        ext.executeJITSpotSwap(params);
+        ext.executeJITSpotSwap(params, _signJIT(params));
         uint256 swapperTok0After = token0.balanceOf(swapper);
         uint256 swapperTok1After = token1.balanceOf(swapper);
         uint256 solverTok0After = token0.balanceOf(solver);
@@ -140,14 +151,16 @@ contract EswapJITSpotTest is Test {
             solver: solver,
             solverOutput: 100 ether,
             minSolverOutput: 0, // No min in test
-            swapper: swapper
+            swapper: swapper,
+            deadline: block.timestamp + 600,
+            nonce: uint256(keccak256(abi.encodePacked(address(this), block.number))) % 100000 + 1
         });
 
         // [AUDIT HIGH-1] A non-swapper (here the solver) must NOT be able to
         // initiate a JIT that pulls the swapper's funds.
         vm.prank(solver);
         vm.expectRevert("Only swapper can execute JIT");
-        ext.executeJITSpotSwap(params);
+        ext.executeJITSpotSwap(params, _signJIT(params));
     }
 
     // ─── [AUDIT HIGH-2] Trustless fill-price floor ───────────────────────────
@@ -166,12 +179,14 @@ contract EswapJITSpotTest is Test {
             solver: solver,
             solverOutput: 90 ether,
             minSolverOutput: 0,
-            swapper: swapper
+            swapper: swapper,
+            deadline: block.timestamp + 600,
+            nonce: 1
         });
 
         vm.prank(swapper);
         vm.expectRevert();
-        ext.executeJITSpotSwap(params);
+        ext.executeJITSpotSwap(params, _signJIT(params));
     }
 
     function test_JITSpot_AcceptsFillAtOrAboveOracleFloor() public {
@@ -185,11 +200,13 @@ contract EswapJITSpotTest is Test {
             solver: solver,
             solverOutput: 100 ether, // fair fill at 1:1 oracle price
             minSolverOutput: 0,
-            swapper: swapper
+            swapper: swapper,
+            deadline: block.timestamp + 600,
+            nonce: 1
         });
 
         vm.prank(swapper);
-        ext.executeJITSpotSwap(params);
+        ext.executeJITSpotSwap(params, _signJIT(params));
     }
 
     function test_JITSpot_FloorArmedByDefault() public {
@@ -202,12 +219,14 @@ contract EswapJITSpotTest is Test {
             solver: solver,
             solverOutput: 90 ether,
             minSolverOutput: 0,
-            swapper: swapper
+            swapper: swapper,
+            deadline: block.timestamp + 600,
+            nonce: 1
         });
 
         vm.prank(swapper);
         vm.expectRevert();
-        ext.executeJITSpotSwap(params);
+        ext.executeJITSpotSwap(params, _signJIT(params));
     }
 
     function test_SetJitOracleFloorLeniencyBps_RejectsAbove1000() public {
@@ -245,11 +264,13 @@ contract EswapJITSpotTest is Test {
             solver: solver,
             solverOutput: amountOut,
             minSolverOutput: 0,
-            swapper: swapper
+            swapper: swapper,
+            deadline: block.timestamp + 600,
+            nonce: 1
         });
 
         vm.prank(swapper);
-        ext.executeJITSpotSwap{value: amountIn}(params);
+        ext.executeJITSpotSwap{value: amountIn}(params, _signJIT(params));
 
         // Swapper paid exactly the input in ETH (no stray value kept by the Ext)
         assertEq(swapper.balance, swapperEthBefore - amountIn, "swapper should pay input ETH");
@@ -284,11 +305,13 @@ contract EswapJITSpotTest is Test {
             solver: solver,
             solverOutput: amountOut,
             minSolverOutput: 0,
-            swapper: swapper
+            swapper: swapper,
+            deadline: block.timestamp + 600,
+            nonce: 1
         });
 
         vm.prank(swapper);
-        ext.executeJITSpotSwap{value: sent}(params);
+        ext.executeJITSpotSwap{value: sent}(params, _signJIT(params));
 
         // Only the input amount should be net-paid; the surplus comes back.
         assertEq(swapper.balance, before - amountIn, "surplus should be refunded");
@@ -313,12 +336,14 @@ contract EswapJITSpotTest is Test {
             solver: solver,
             solverOutput: 1 ether,
             minSolverOutput: 0,
-            swapper: swapper
+            swapper: swapper,
+            deadline: block.timestamp + 600,
+            nonce: 1
         });
 
         vm.prank(swapper);
         vm.expectRevert(EswapRouterExt.JitNativeCurrencyUnsupported.selector);
-        ext.executeJITSpotSwap(params);
+        ext.executeJITSpotSwap(params, _signJIT(params));
     }
 
     function test_JITSpot_NativeInput_InsufficientValueReverts() public {
@@ -338,12 +363,14 @@ contract EswapJITSpotTest is Test {
             solver: solver,
             solverOutput: 5 ether,
             minSolverOutput: 0,
-            swapper: swapper
+            swapper: swapper,
+            deadline: block.timestamp + 600,
+            nonce: 1
         });
 
         vm.deal(swapper, 10 ether);
         vm.prank(swapper);
         vm.expectRevert(EswapRouterExt.NativeInsufficient.selector);
-        ext.executeJITSpotSwap{value: 1 ether}(params);
+        ext.executeJITSpotSwap{value: 1 ether}(params, _signJIT(params));
     }
 }

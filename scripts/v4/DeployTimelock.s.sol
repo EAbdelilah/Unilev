@@ -36,20 +36,29 @@ interface IOwnable2Step {
 ///      The router surface is the distribution one: solver / aggregator /
 ///      executor / settlement whitelists and `setSolverNotionalCap`.
 ///
-/// @dev Ownership styles differ, and that dictates the handover:
+/// @dev Ownership is **two-step on both contracts** after [AUDIT M-01]:
 ///
-///      * `EswapMarginHook` is **single-step** (`transferOwnership` lives in
-///        `EswapMarginHookLogic` and is reached through the hook's fallback
-///        allow-list). One transaction, atomic, no window.
+///      * `EswapMarginHook`: `transferOwnership` lives in `EswapMarginHookLogic`
+///        and is reached through the hook's fallback allow-list. It only sets
+///        `pendingOwner`.
 ///      * `EswapRouter` is **Ownable2Step**: `transferOwnership` only sets
-///        `pendingOwner`, and `acceptOwnership()` must be called *by* the new
-///        owner. A timelock can only call it through `queue` + `execute`, and
-///        `execute` refuses before `eta`. So the router handover is three
-///        steps: queue the accept, transfer, then execute after `delay`.
+///        `pendingOwner`.
+///      * On both, `acceptOwnership()` requires `msg.sender == pendingOwner`,
+///        so it must be executed *by the new timelock*, never by the old one.
 ///
-/// @dev Ordering matters for the router. The accept is queued *before* the
-///      transfer so that nothing but the already-scheduled `execute` is needed
-///      once `eta` passes -- the EOA has no remaining discretionary step.
+/// @dev That makes each handover TWO timelock cycles:
+///
+///        cycle 1 (old timelock, EOA admin)  -> transferOwnership(newTimelock)
+///        cycle 2 (new timelock, SAFE admin) -> acceptOwnership()
+///
+///      Cycle 1 is what this script automates. Cycle 2 requires transactions
+///      from the new timelock, whose `admin` is the Safe, so it must be
+///      proposed/executed in the Safe UI (`queue` then, after `delay`,
+///      `execute`). The script prints the exact calldata to use.
+///
+///      For a testnet or any setup where the new timelocks are still
+///      EOA-administered, `executeAccepts(eta)` performs both accepts at once.
+///      It reverts `NotAdmin` if the Safe already owns the timelock admin role.
 ///
 /// @dev Usage (FOUNDRY_PROFILE=deploy, from the repo root):
 ///
@@ -60,13 +69,15 @@ interface IOwnable2Step {
 ///        2. forge script scripts/v4/DeployTimelock.s.sol:DeployTimelock \
 ///             --sig "handover()" --rpc-url $BASE_RPC_URL --broadcast \
 ///             --with-gas-price 6000000
-///           -> hook owner becomes the timelock immediately; prints
-///              ROUTER_ACCEPT_ETA
+///           -> names both timelocks `pendingOwner` and prints
+///              ROUTER_ACCEPT_ETA plus the Safe calldata for cycle 2
 ///
-///        3. (after ROUTER_ACCEPT_ETA) the same command with
-///             --sig "executeRouterAccept(uint256)" <ROUTER_ACCEPT_ETA>
-///           -> the router timelock accepts ownership; the EOA has no power
-///              over either contract.
+///        3. Safe UI, cycle 2 (after eta): `queue` then post-delay `execute`
+///             acceptOwnership() on the hook via newHookTimelock, and the same
+///             on the router via newRouterTimelock.
+///
+///        (EOA-admin timelocks only) `--sig "executeAccepts(uint256)" <ETA>`
+///        runs both cycle-2 accepts from here instead.
 ///
 ///      Env: V4_HOOK_ADDRESS, V4_ROUTER_ADDRESS, V4_TIMELOCK_ADDRESS,
 ///      V4_ROUTER_TIMELOCK_ADDRESS, PRIVATE_KEY (must be the current owner),
@@ -125,10 +136,16 @@ contract DeployTimelock is Script {
         // Preconditions: fail loudly rather than half-migrate.
         if (IOwnable2Step(hook).owner() != deployer) revert("hook owner is not the broadcaster");
         if (IOwnable2Step(router).owner() != deployer) revert("router owner is not the broadcaster");
-        if (EswapTimelock(hookTimelock).admin() != deployer) revert("hook timelock admin mismatch");
-        if (EswapTimelock(routerTimelock).admin() != deployer) revert("router timelock admin mismatch");
         if (EswapTimelock(hookTimelock).hook() != hook) revert("hook timelock bound to wrong target");
         if (EswapTimelock(routerTimelock).hook() != router) revert("router timelock bound to wrong target");
+
+        // Cycle 2 (`acceptOwnership`) is executed *by* the new timelocks. If the
+        // new timelocks are Safe-administered, only the Safe can `queue`/`execute`
+        // there, so the EOA can run cycle 1 only and must hand cycle 2 to the
+        // Safe UI. When the broadcaster still administers them (testnet), this
+        // script schedules both accepts as before.
+        bool selfAdministered = EswapTimelock(hookTimelock).admin() == deployer
+            && EswapTimelock(routerTimelock).admin() == deployer;
 
         uint256 eta = vm.envOr(
             "ROUTER_ACCEPT_ETA", block.timestamp + EswapTimelock(routerTimelock).delay() + ETA_BUFFER
@@ -136,30 +153,87 @@ contract DeployTimelock is Script {
         bytes memory acceptData = abi.encodeCall(IOwnable2Step.acceptOwnership, ());
 
         vm.startBroadcast(pk);
-        // 1. Hook: single-step, so this is the whole handover -- atomic.
+        // [AUDIT M-01] The hook is now two-step too, so its handover mirrors the
+        // router's: name the timelock pending, schedule the accept, then execute
+        // after the delay. A typo can no longer give the hook away atomically.
         EswapMarginHookLogic(payable(hook)).transferOwnership(hookTimelock);
-        // 2. Router: schedule the accept first, while the EOA is still admin.
-        EswapTimelock(routerTimelock).queue(router, acceptData, eta);
-        // 3. Router: hand the *pending* ownership to the timelock.
+        if (selfAdministered) {
+            EswapTimelock(hookTimelock).queue(hook, acceptData, eta);
+        }
+        // Router: schedule the accept first, while the EOA is still admin.
+        if (selfAdministered) {
+            EswapTimelock(routerTimelock).queue(router, acceptData, eta);
+        }
+        // Hand the *pending* router ownership to the timelock.
         IOwnable2Step(router).transferOwnership(routerTimelock);
         vm.stopBroadcast();
 
         console.log("hook owner now      :", IOwnable2Step(hook).owner());
+        console.log("hook pendingOwner   :", IOwnable2Step(hook).pendingOwner());
         console.log("router owner now    :", IOwnable2Step(router).owner());
         console.log("router pendingOwner :", IOwnable2Step(router).pendingOwner());
         console.log("");
-        console.log("Router acceptance is scheduled. Execute it after eta:");
-        console.log(string.concat("ROUTER_ACCEPT_ETA=", vm.toString(eta)));
-        console.log("  forge script scripts/v4/DeployTimelock.s.sol:DeployTimelock \\");
-        console.log(
-            string.concat(
-                "    --sig \"executeRouterAccept(uint256)\" ", vm.toString(eta), " --rpc-url $BASE_RPC_URL --broadcast"
-            )
-        );
+        if (selfAdministered) {
+            console.log("Acceptances are scheduled. Execute both after eta:");
+            console.log(string.concat("ROUTER_ACCEPT_ETA=", vm.toString(eta)));
+            console.log("  forge script scripts/v4/DeployTimelock.s.sol:DeployTimelock \\");
+            console.log(
+                string.concat(
+                    "    --sig \"executeAccepts(uint256)\" ", vm.toString(eta), " --rpc-url $BASE_RPC_URL --broadcast"
+                )
+            );
+            return;
+        }
+
+        // Safe-administered timelocks: emit the cycle-2 Safe UI calldata.
+        console.log("New timelocks are Safe-administered. Cycle 1 is done; run cycle 2");
+        console.log("from the Safe UI, once per contract, with a 48h gap:");
+        console.log("");
+        console.log(string.concat("1) hookTimelock.queue(", vm.toString(hook), ", acceptOwnership(), eta)"));
+        console.log(string.concat("2) hookTimelock.execute(", vm.toString(hook), ", acceptOwnership(), eta)"));
+        console.log(string.concat("3) routerTimelock.queue(", vm.toString(router), ", acceptOwnership(), eta)"));
+        console.log(string.concat("4) routerTimelock.execute(", vm.toString(router), ", acceptOwnership(), eta)"));
+        console.log(string.concat("eta must be >= ", vm.toString(eta), " (now + delay + buffer)"));
     }
 
-    /// @notice Step 3 of the router handover: the timelock accepts ownership.
-    /// @param eta The exact eta used when the accept was queued.
+    /// @notice Step 3 of the handover: both timelocks accept ownership.
+    /// @dev Only valid when the broadcaster administers the new timelocks. If the
+    ///      Safe is their admin, run these two `execute` calls from the Safe.
+    /// @param eta The exact eta used when the accepts were queued.
+    function executeAccepts(uint256 eta) external {
+        address hook = vm.envAddress("V4_HOOK_ADDRESS");
+        address router = vm.envAddress("V4_ROUTER_ADDRESS");
+        address hookTimelock = vm.envAddress("V4_TIMELOCK_ADDRESS");
+        address routerTimelock = vm.envAddress("V4_ROUTER_TIMELOCK_ADDRESS");
+        bytes memory acceptData = abi.encodeCall(IOwnable2Step.acceptOwnership, ());
+
+        address broadcaster = vm.addr(vm.envUint("PRIVATE_KEY"));
+        if (EswapTimelock(hookTimelock).admin() != broadcaster) {
+            revert("hook timelock admin is not the broadcaster - execute from the Safe");
+        }
+        if (EswapTimelock(routerTimelock).admin() != broadcaster) {
+            revert("router timelock admin is not the broadcaster - execute from the Safe");
+        }
+        if (IOwnable2Step(hook).pendingOwner() != hookTimelock) {
+            revert("hook pendingOwner is not the hook timelock");
+        }
+        if (IOwnable2Step(router).pendingOwner() != routerTimelock) {
+            revert("router pendingOwner is not the router timelock");
+        }
+
+        vm.startBroadcast(vm.envUint("PRIVATE_KEY"));
+        EswapTimelock(hookTimelock).execute(hook, acceptData, eta);
+        EswapTimelock(routerTimelock).execute(router, acceptData, eta);
+        vm.stopBroadcast();
+
+        console.log("hook owner now :", IOwnable2Step(hook).owner());
+        console.log("hook pendingOwner:", IOwnable2Step(hook).pendingOwner());
+        console.log("router owner now :", IOwnable2Step(router).owner());
+        console.log("router pendingOwner:", IOwnable2Step(router).pendingOwner());
+    }
+
+    /// @notice Kept for compatibility with any runbook that still calls the
+    ///         router-only step. Prefer `executeAccepts`.
     function executeRouterAccept(uint256 eta) external {
         address router = vm.envAddress("V4_ROUTER_ADDRESS");
         address routerTimelock = vm.envAddress("V4_ROUTER_TIMELOCK_ADDRESS");

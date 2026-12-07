@@ -142,6 +142,7 @@ contract EswapSepoliaPipelineForkTest is Test, IUnlockCallback {
         deployCodeTo("EswapMarginHook.sol:EswapMarginHook", abi.encode(address(pm), address(priceFeed), _hookLogic, _hookLogic2, address(this)), hookAddr);
         hook = EswapMarginHook(payable(hookAddr));
         router = new EswapRouter(IPoolManager(address(pm)));
+        router.setTrustedHook(address(hook));
         hook.setRouterAndMinCollateralUsd(address(router), 0);
         router.setSolverWhitelist(solver, true);
 
@@ -313,6 +314,10 @@ contract EswapSepoliaPipelineForkTest is Test, IUnlockCallback {
 
         uint256 margin = 50e6; // $50 USDC
         uint8 leverage = 2;
+        // H-01: the adapter relays the aggregator open, so the registered solver
+        // must bond the borrow leg before the third-party fill can draw it.
+        vm.prank(solver);
+        router.depositBorrowEscrow(SEPOLIA_USDC, margin * uint256(leverage - 1));
         int128 quote =
             quoter.quoteExactInputSingleWithLeverage(SEPOLIA_USDC, SEPOLIA_WETH, 3000, leverage, int256(margin));
         uint256 minOut = uint256(uint128(quote)) * 95 / 100;

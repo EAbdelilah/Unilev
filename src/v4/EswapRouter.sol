@@ -77,6 +77,16 @@ contract EswapRouter is
 
     IPoolManager public immutable manager;
 
+    /// @notice [AUDIT C-01] The one hook this router is willing to route opens
+    ///         through. `params.key.hooks` is where the ERC-6909 collateral
+    ///         claim is minted, so an unvalidated hooks address lets a caller
+    ///         mint the full position (including the solver's borrowed leg) to
+    ///         itself while bypassing every hook-side accounting check. The
+    ///         address is owner-settable once so deployment keeps the existing
+    ///         `EswapRouter(manager)` constructor; after that it is immutable
+    ///         and every open path is pinned to it.
+    address public trustedHook;
+
     /// @dev Minimum gasleft required at the deployCollateral call site so the
     ///      EIP-150 63/64 sub-call budget (~63/64 of the current gas) never
     ///      starves rehypothecation. Measured deployCollateral cost is ~200k;
@@ -241,6 +251,18 @@ contract EswapRouter is
 
     // --- Admin (Router owner = deployer / multisig) ---
 
+    /// @notice [AUDIT C-01] Pin the one hook whose pools this router may open.
+    ///         Callable ONCE by the owner. Must be set before any open; the
+    ///         router refuses every open until it is.
+    function setTrustedHook(address hook) external onlyOwner {
+        if (hook == address(0)) revert TrustedHookZero();
+        if (trustedHook != address(0)) revert TrustedHookAlreadySet();
+        trustedHook = hook;
+        emit TrustedHookSet(hook);
+    }
+
+    event TrustedHookSet(address indexed hook);
+
     function setSolverWhitelist(address solver, bool approved) external onlyOwner {
         registeredSolvers[solver] = approved;
     }
@@ -360,6 +382,7 @@ contract EswapRouter is
     error InsufficientGasForCollateralDeployment(uint256 available, uint256 required);
 
     error DeadlineExpired();
+    error InvalidAmount();
     // [FIX H-2] Single-pool mode settles via ERC-20 transferFrom and
     // [FIX H-2/C-02] Single-pool native-input margin trades were structurally
     // unsupported (swap/swapFor were non-payable and the callback settled via
@@ -484,10 +507,11 @@ contract EswapRouter is
         // [AUDIT N-05] Paying is not consent: a funder could otherwise credit an
         // arbitrary `trader` with a free position (griefing / free option), and
         // any whitelisted relay wrapping this call would be a confused deputy.
-        // A trader other than the funder is therefore only accepted from a
-        // governance-whitelisted settlement, which has already bound the trader
-        // to the order it is settling.
-        if (msg.sender != marginFunder && !settlementWhitelist[msg.sender]) revert ExecutorUnauthorized();
+        // The caller must be the funder (relays pull margin themselves and pass
+        // themselves as `marginFunder`), and may only credit a different trader
+        // when governance has whitelisted that settlement contract.
+        if (msg.sender != marginFunder) revert ExecutorUnauthorized();
+        if (trader != marginFunder && !settlementWhitelist[msg.sender]) revert ExecutorUnauthorized();
         return manager.unlock(
             abi.encode(CallType.MULTI_POOL_SOLVER_FUNDED, params, trader, marginFunder, msg.value, msg.sender)
         );
@@ -527,7 +551,7 @@ contract EswapRouter is
         // `AlreadyUnlocked` and breaks every V4-leg fill (on Unichain every pool IS
         // V4). Funding, fill and output measure run here, unlocked; only the hook
         // accounting that needs the PM (mint/sync/settle) stays in the callback.
-        (uint256 notional, uint256 outputAmount) = _aggregatorPrefill(params, trader, route, false);
+        (uint256 notional, uint256 outputAmount) = _aggregatorPrefill(params, trader, route, msg.sender == params.solver, false);
         return manager.unlock(
             abi.encode(
                 CallType.MULTI_POOL_AGGREGATOR_SWAP,
@@ -648,11 +672,22 @@ contract EswapRouter is
      *      to THIS router (ext mirrors it).
      */
     error HookMismatch();
+    error TrustedHookAlreadySet();
+    error TrustedHookZero();
 
     /// @dev The hook address in calldata must be the pool's own hook. Otherwise
     ///      a caller could route a privileged hook call to an arbitrary contract.
     function _requireKeyHook(address hook, PoolKey memory key) internal pure {
         if (key.hooks != hook) revert HookMismatch();
+    }
+
+    /// @dev [AUDIT C-01] Every open path must pin the collateral-claim
+    ///      recipient to the governance-set hook. This is the exact guard
+    ///      already used on the close/liquidate side, applied at the entrypoint
+    ///      of each open callback before any token movement or hook call.
+    function _requireTrustedHook(PoolKey memory key) internal view {
+        address hook = trustedHook;
+        if (hook == address(0) || key.hooks != hook) revert HookMismatch();
     }
 
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
@@ -667,11 +702,21 @@ contract EswapRouter is
         } else if (callType == CallType.MULTI_POOL_SWAP) {
             (, SwapParams memory params, address trader, uint256 ethAttached, address refundRecipient) =
                 abi.decode(data, (CallType, SwapParams, address, uint256, address));
-            return _multiPoolOpen(params, trader, trader, ethAttached, refundRecipient, false);
+            // `unlockCallback` runs as the PoolManager, so the original caller is
+            // carried in `refundRecipient` (set to `msg.sender` at the payable
+            // entrypoint). Compare that, never `msg.sender`, to decide consent.
+            return _multiPoolOpen(params, trader, trader, ethAttached, refundRecipient, refundRecipient == params.solver, false);
         } else if (callType == CallType.MULTI_POOL_SOLVER_FUNDED) {
             (, SwapParams memory params, address trader, address marginFunder, uint256 ethAttached, address refundRecipient) =
                 abi.decode(data, (CallType, SwapParams, address, address, uint256, address));
-            return _multiPoolOpen(params, trader, marginFunder, ethAttached, refundRecipient, false);
+            // [AUDIT H-01] A governance-whitelisted settlement is an authorized
+            // solver relay: EswapCoWSettlement only accepts `params.solver` as
+            // the caller (or binds every batch entry to `msg.sender`), so the
+            // settlement has already obtained the solver's consent before it
+            // names that solver here. Direct third parties get no such waiver
+            // and must fully bond the borrow in `erc20BorrowEscrow`.
+            bool solverConsented = refundRecipient == params.solver || settlementWhitelist[refundRecipient];
+            return _multiPoolOpen(params, trader, marginFunder, ethAttached, refundRecipient, solverConsented, false);
         } else if (callType == CallType.MULTI_POOL_AGGREGATOR_SWAP) {
             (, SwapParams memory params, address trader, uint256 outputAmount, uint256 notional, uint256 ethAttached, address refundRecipient) =
                 abi.decode(data, (CallType, SwapParams, address, uint256, uint256, uint256, address));
@@ -679,7 +724,7 @@ contract EswapRouter is
         } else if (callType == CallType.MULTI_POOL_INTENT_OPEN) {
             (, SwapParams memory params, address trader, uint256 ethAttached, address refundRecipient) =
                 abi.decode(data, (CallType, SwapParams, address, uint256, address));
-            return _multiPoolOpen(params, trader, trader, ethAttached, refundRecipient, true);
+            return _multiPoolOpen(params, trader, trader, ethAttached, refundRecipient, refundRecipient == params.solver, true);
         } else if (callType == CallType.CLOSE) {
             (, address hook, PoolKey memory key, address trader, address solver, uint256 minAmountOut) =
                 abi.decode(data, (CallType, address, PoolKey, address, address, uint256));
@@ -732,8 +777,11 @@ contract EswapRouter is
         internal
         returns (bytes memory)
     {
+        _requireTrustedHook(params.key);
         // [FIX L-4] Reject fills past the signed deadline.
         if (block.timestamp > params.deadline) revert DeadlineExpired();
+        // [AUDIT S9-M05] Router accounting assumes exact-input (negative) swaps.
+        if (params.amountSpecified >= 0) revert InvalidAmount();
         uint256 marginAmount =
             uint256(int256(params.amountSpecified < 0 ? -params.amountSpecified : params.amountSpecified));
         uint256 borrowAmount = marginAmount * uint256(params.leverage - 1);
@@ -921,8 +969,12 @@ contract EswapRouter is
         address marginFunder,
         uint256 ethAttached,
         address refundRecipient,
+        bool solverIsCaller,
         bool solverAuthorizedByIntent
     ) internal returns (bytes memory) {
+        _requireTrustedHook(params.key);
+        // [AUDIT S9-M05] Router accounting assumes exact-input (negative) swaps.
+        if (params.amountSpecified >= 0) revert InvalidAmount();
         // Aggregator/relay integrators routinely omit `hookData`. Default it so
         // rehypothecation is never skipped by a caller that forgot the flag.
         _defaultHookData(params, trader);
@@ -956,7 +1008,18 @@ contract EswapRouter is
             //
             // Native-margin borrows are excluded: escrow is ERC20-only, so a native
             // leg has no collateral to test and stays whitelist/intent only.
-            if (!registeredSolvers[params.solver] && !solverAuthorizedByIntent) {
+            // [AUDIT H-01] Mirror the single-pool consent gate: a registered
+            // solver's wallet/allowance may only be drawn when the solver is
+            // the party that initiated the fill. A third party (trader,
+            // executor, whitelisted settlement) must instead fully bond the
+            // borrow in `erc20BorrowEscrow`, which is an act of consent.
+            //
+            // The signed `LendingIntent` authorises the TRADER's margin, not
+            // the SOLVER's wallet, so it cannot waive the escrow requirement
+            // for a third-party draw. It only lifts the whitelist check for a
+            // solver that is itself the caller.
+            bool thirdPartyDraw = !solverIsCaller;
+            if (thirdPartyDraw || (!registeredSolvers[params.solver] && !solverAuthorizedByIntent)) {
                 address borrowToken = Currency.unwrap(params.zeroForOne ? params.key.currency0 : params.key.currency1);
                 if (borrowToken == address(0)) revert SolverNotAuthorized();
                 if (erc20BorrowEscrow[params.solver][borrowToken] < borrowAmount) revert SolverNotAuthorized();
@@ -965,6 +1028,10 @@ contract EswapRouter is
             if (cap > 0 && borrowAmount > cap) revert BorrowExceedsSolverNotionalCap(borrowAmount, cap);
         }
 
+        // [AUDIT C-01] The deep-fill venue must be a genuinely hookless pool:
+        // a caller-supplied hook on the standard key would put arbitrary code in
+        // the swap path and could manipulate the deltas the router settles.
+        require(params.standardPoolKey.hooks == address(0), "Standard pool must be hookless");
         // The deep-fill venue must trade the exact same token pair as the hook pool.
         require(
             Currency.unwrap(params.standardPoolKey.currency0) == Currency.unwrap(params.key.currency0)
@@ -1144,10 +1211,14 @@ contract EswapRouter is
         SwapParams memory params,
         address trader,
         AggregatorRoute memory route,
+        bool solverIsCaller,
         bool solverAuthorizedByIntent
     ) internal returns (uint256 notional, uint256 outputAmount) {
+        _requireTrustedHook(params.key);
         // [FIX L-4] Reject fills past the signed deadline.
         if (block.timestamp > params.deadline) revert DeadlineExpired();
+        // [AUDIT S9-M05] Router accounting assumes exact-input (negative) swaps.
+        if (params.amountSpecified >= 0) revert InvalidAmount();
         uint256 marginAmount =
             uint256(int256(params.amountSpecified < 0 ? -params.amountSpecified : params.amountSpecified));
         uint256 borrowAmount = marginAmount * uint256(params.leverage - 1);
@@ -1162,7 +1233,11 @@ contract EswapRouter is
             // the position's rehypothecation yield is routed back to them via
             // `positionSolver`. Native legs have no escrow to test, so they stay
             // whitelist/intent only.
-            if (!registeredSolvers[params.solver] && !solverAuthorizedByIntent) {
+            // [AUDIT H-01] Same consent gate as `_swapCallback` / `_multiPoolOpen`:
+            // only the solver itself may draw its wallet allowance; every other
+            // initiator must fully bond the borrow in escrow.
+            bool thirdPartyDraw = !solverIsCaller;
+            if (thirdPartyDraw || (!registeredSolvers[params.solver] && !solverAuthorizedByIntent)) {
                 address borrowToken = Currency.unwrap(params.zeroForOne ? params.key.currency0 : params.key.currency1);
                 if (borrowToken == address(0)) revert SolverNotAuthorized();
                 if (erc20BorrowEscrow[params.solver][borrowToken] < borrowAmount) revert SolverNotAuthorized();
@@ -1172,6 +1247,9 @@ contract EswapRouter is
         }
         require(allowedAggregators[route.exchangeProxy], "Aggregator not whitelisted");
 
+        // [AUDIT C-01] A caller-supplied hook on the close/standard key is never
+        // legitimate: it would put arbitrary code in the unwind path.
+        require(params.standardPoolKey.hooks == address(0), "Standard pool must be hookless");
         // The aggregator route must cover the exact same token pair as the hook
         // pool and its close venue — the unwind swaps use these same currencies.
         require(
@@ -1285,6 +1363,7 @@ contract EswapRouter is
         uint256 ethAttached,
         address refundRecipient
     ) internal returns (bytes memory) {
+        _requireTrustedHook(params.key);
         Currency output = params.zeroForOne ? params.key.currency1 : params.key.currency0;
         uint256 marginAmount =
             uint256(int256(params.amountSpecified < 0 ? -params.amountSpecified : params.amountSpecified));
@@ -1357,6 +1436,10 @@ contract EswapRouter is
         uint256 ethAttached,
         address refundRecipient
     ) internal returns (bytes memory) {
+        // [AUDIT C-01] Defense in depth: the entrypoint's `_aggregatorPrefill`
+        // already pinned the hook, but the callback is the last place before the
+        // 6909 claim is minted, so re-assert it here too.
+        _requireTrustedHook(params.key);
         // Same default as `_multiPoolOpen`: an aggregator route that omits
         // `hookData` must still pin the LP band. This is the case the live 0x /
         // Enso / ParaSwap / Kyber / OpenOcean canaries hit.

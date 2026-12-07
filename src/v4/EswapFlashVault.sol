@@ -101,12 +101,11 @@ contract EswapFlashVault is Ownable {
         if (msg.sender != solver) revert NotSolver();
         if (to == address(0)) revert ZeroAddress();
         if (amount == 0) revert ZeroAmount();
-        // [AUDIT CRIT-ACT-04] `to` used to be arbitrary, so a compromised solver
+        // [AUDIT CRIT-ACT-04 / S9-M04] `to` used to be arbitrary, so a compromised solver
         // key could wire the whole reserve to any address with no callback and no
-        // debt record. Restrict the destination to the solver itself or to the
-        // router that books the escrow, and record the draw so outstanding
-        // backup-liquidity exposure is auditable on-chain.
-        if (to != solver && (solverRouter == address(0) || to != solverRouter)) {
+        // debt record. Restrict the destination to the solver itself. Pulling to the
+        // router does not book borrow escrow, so it is not a valid settlement path.
+        if (to != solver) {
             revert UnauthorizedDestination();
         }
 

@@ -24,6 +24,7 @@ import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {IERC20 as RealIERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 
 contract PermissionlessFusionUniswapXTest is Test, IUnlockCallback {
     using PoolIdLibrary for PoolKey;
@@ -54,7 +55,8 @@ contract PermissionlessFusionUniswapXTest is Test, IUnlockCallback {
 
     address treasury = makeAddr("protocolTreasury");
     address solver = makeAddr("anonymousMarketMaker");
-    address trader = makeAddr("trader");
+    uint256 traderPk = 0xA11CE;
+    address trader;
 
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
         (RealPoolKey memory key, int24 tl, int24 tu, int128 liq) = abi.decode(data, (RealPoolKey, int24, int24, int128));
@@ -85,6 +87,7 @@ contract PermissionlessFusionUniswapXTest is Test, IUnlockCallback {
         vm.createSelectFork(rpcUrl);
         if (block.chainid != 8453) return;
 
+        trader = vm.addr(traderPk);
         pm = RealIPoolManager(BASE_PM);
         priceFeed = new PriceFeedMock();
 
@@ -98,8 +101,13 @@ contract PermissionlessFusionUniswapXTest is Test, IUnlockCallback {
         hook = EswapMarginHook(payable(hookAddr));
 
         router = new EswapRouter(IPoolManager(BASE_PM));
+        router.setTrustedHook(address(hook));
         fusionSettlement = new EswapOneInchFusionSettlement(router);
         uxSettlement = new EswapUniswapXSettlement(router);
+        // [AUDIT N-05] Settlements credit positions to the trader while funding
+        // margin themselves, so they must be governance-whitelisted on the router.
+        router.setSettlementWhitelist(address(fusionSettlement), true);
+        router.setSettlementWhitelist(address(uxSettlement), true);
 
         hook.setRouterAndMinCollateralUsd(address(router), 0);
         hook.setConfig(
@@ -181,6 +189,36 @@ contract PermissionlessFusionUniswapXTest is Test, IUnlockCallback {
         return FullMath.mulDiv(uint256(sqrtP) * uint256(sqrtP), 1e30, uint256(1) << 192);
     }
 
+    /// @dev [AUDIT H-02] Trader signs the exact fill so a permissionless filler
+    ///      cannot spend the trader's standing allowance to an arbitrary pool.
+    function _signFill(bytes32 domainSeparator, bytes32 typehash, address traderAddr, address marginToken, uint256 margin, uint8 leverage, PoolKey memory key, PoolKey memory stdKey, uint256 minOut, uint256 deadline, uint256 nonce, uint256 keyPk) internal pure returns (bytes memory) {
+        bytes32 structHash = keccak256(
+            abi.encode(
+                typehash,
+                traderAddr,
+                marginToken,
+                margin,
+                leverage,
+                Currency.unwrap(key.currency0),
+                Currency.unwrap(key.currency1),
+                key.fee,
+                key.tickSpacing,
+                key.hooks,
+                Currency.unwrap(stdKey.currency0),
+                Currency.unwrap(stdKey.currency1),
+                stdKey.fee,
+                stdKey.tickSpacing,
+                stdKey.hooks,
+                minOut,
+                deadline,
+                nonce
+            )
+        );
+        bytes32 digest = keccak256(abi.encodePacked("\x19\x01", domainSeparator, structHash));
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(keyPk, digest);
+        return abi.encodePacked(r, s, v);
+    }
+
     function _bondEscrow(uint256 amount) internal {
         vm.startPrank(solver);
         RealIERC20(BASE_USDC).approve(address(router), amount);
@@ -198,6 +236,7 @@ contract PermissionlessFusionUniswapXTest is Test, IUnlockCallback {
         RealIERC20(BASE_USDC).approve(address(fusionSettlement), MARGIN);
         vm.stopPrank();
 
+        uint256 deadline = block.timestamp + 1 hours;
         EswapOneInchFusionSettlement.FillParams memory p = EswapOneInchFusionSettlement.FillParams({
             trader: trader,
             marginToken: BASE_USDC,
@@ -206,7 +245,22 @@ contract PermissionlessFusionUniswapXTest is Test, IUnlockCallback {
             key: hookKey,
             standardPoolKey: standardKey,
             minAmountOut: 0,
-            deadline: block.timestamp + 1 hours
+            deadline: deadline,
+            nonce: 1,
+            signature: _signFill(
+                fusionSettlement.DOMAIN_SEPARATOR(),
+                fusionSettlement.FILL_TYPEHASH(),
+                trader,
+                BASE_USDC,
+                MARGIN,
+                LEVERAGE,
+                hookKey,
+                standardKey,
+                0,
+                deadline,
+                1,
+                traderPk
+            )
         });
         vm.prank(solver);
         fusionSettlement.fill(p);
@@ -229,6 +283,7 @@ contract PermissionlessFusionUniswapXTest is Test, IUnlockCallback {
         RealIERC20(BASE_USDC).approve(address(uxSettlement), MARGIN);
         vm.stopPrank();
 
+        uint256 deadline = block.timestamp + 1 hours;
         EswapUniswapXSettlement.FillParams memory p = EswapUniswapXSettlement.FillParams({
             trader: trader,
             marginToken: BASE_USDC,
@@ -237,7 +292,22 @@ contract PermissionlessFusionUniswapXTest is Test, IUnlockCallback {
             key: hookKey,
             standardPoolKey: standardKey,
             minAmountOut: 0,
-            deadline: block.timestamp + 1 hours
+            deadline: deadline,
+            nonce: 2,
+            signature: _signFill(
+                uxSettlement.DOMAIN_SEPARATOR(),
+                uxSettlement.FILL_TYPEHASH(),
+                trader,
+                BASE_USDC,
+                MARGIN,
+                LEVERAGE,
+                hookKey,
+                standardKey,
+                0,
+                deadline,
+                2,
+                traderPk
+            )
         });
         vm.prank(solver);
         uxSettlement.fill(p);

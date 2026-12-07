@@ -74,6 +74,7 @@ contract EswapRealPM_OpenNettingTest is Test {
         realHook = EswapMarginHook(payable(realHookAddr));
 
         router = new EswapRouter(IPoolManager(address(realManager)));
+        router.setTrustedHook(address(realHook));
         realHook.setRouterAndMinCollateralUsd(address(router), 0);
         router.setSolverWhitelist(solver, true);
 

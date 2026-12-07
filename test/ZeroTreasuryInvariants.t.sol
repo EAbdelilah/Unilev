@@ -145,6 +145,7 @@ contract ZeroTreasuryInvariants is Test {
         deployCodeTo("EswapMarginHook.sol:EswapMarginHook", abi.encode(address(pm), address(priceFeed), _hookLogic, _hookLogic2, treasury), hookAddr);
         hook = EswapMarginHook(payable(hookAddr));
         router = new EswapRouter(LocalIPoolManager(address(pm)));
+        router.setTrustedHook(address(hook));
 
         // USDC < WETH ⇒ token0 = USDC.
         standardLocalKey = PoolKey({

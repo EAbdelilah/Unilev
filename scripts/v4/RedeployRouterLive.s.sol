@@ -14,6 +14,14 @@ import {EswapLiquidationKeeper} from "../../src/v4/EswapLiquidationKeeper.sol";
 ///         measured QUOTE_EXECUTION_DISCOUNT_BPS) + a fresh keeper bound to it, and
 ///         repoint the EXISTING deployed hook at the new router.
 ///
+/// @dev    DO NOT BROADCAST AS-IS. `hook.setRouterAndMinCollateralUsd` at the end
+///         of `run()` is owner-only, and the live hook's owner is the hook
+///         timelock, so the call reverts `NotOwner` from an EOA broadcast. Split
+///         it: broadcast only the router/keeper deploy, then repoint the hook
+///         through `EswapTimelock.queue(...)` → wait 48h → `execute(...)` (the
+///         same round trip described in AUDIT_SELF_2026-12-03.md). This script is
+///         outside the Foundry compile path, so nothing catches the drift.
+///
 ///         Every hook config field is READ FROM CHAIN and re-applied unchanged;
 ///         `router` is the only value this script alters. It then asserts the
 ///         config is bit-identical afterwards. An earlier version hardcoded these
@@ -63,6 +71,10 @@ contract RedeployRouterLive is Script {
         vm.startBroadcast(pk);
 
         EswapRouter router = new EswapRouter(IPoolManager(UNICHAIN_PM));
+        // [AUDIT C-01] Pin opens to the one real hook. In this script the hook
+        // is an existing deployment; read it from env like the rest of the
+        // live wiring does.
+        router.setTrustedHook(hookAddr);
         console.log("Router deployed at:", address(router));
 
         // Companion surface holder (ERC-7683, trigger orders, JIT, atomic margin)

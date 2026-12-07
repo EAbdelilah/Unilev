@@ -7,6 +7,8 @@ import {Currency} from "./types/Currency.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
+import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
 
 /**
  * @title EswapUniswapXSettlement
@@ -18,12 +20,24 @@ contract EswapUniswapXSettlement is Ownable {
     using SafeERC20 for IERC20;
 
     EswapRouter public immutable router;
+    bytes32 public immutable DOMAIN_SEPARATOR;
+
+    // [AUDIT H-02] Trader consent. A filler may only pull the trader's margin
+    // when the trader signed this exact fill (EIP-712) or is the caller.
+    bytes32 public constant FILL_TYPEHASH = keccak256(
+        "Fill(address trader,address marginToken,uint256 margin,uint8 leverage,address currency0,address currency1,uint24 fee,int24 tickSpacing,address hooks,address standardCurrency0,address standardCurrency1,uint24 standardFee,int24 standardTickSpacing,address standardHooks,uint256 minAmountOut,uint256 deadline,uint256 nonce)"
+    );
+    // Domain separator is bound to this contract, so a signature for another
+    // settlement cannot be replayed here.
+    mapping(address => mapping(uint256 => bool)) public fillNonceUsed;
 
     error ZeroAddress();
     error InvalidAmount();
     error InvalidLeverage();
     error DeadlineExpired();
     error InsufficientBorrowEscrow(uint256 available, uint256 required);
+    error InvalidTraderSignature();
+    error NonceAlreadyUsed();
 
     event LeveragedFillOpened(
         address indexed solver,
@@ -37,6 +51,15 @@ contract EswapUniswapXSettlement is Ownable {
     constructor(EswapRouter _router) Ownable(msg.sender) {
         if (address(_router) == address(0)) revert ZeroAddress();
         router = _router;
+        DOMAIN_SEPARATOR = keccak256(
+            abi.encode(
+                keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+                keccak256(bytes("EswapUniswapXSettlement")),
+                keccak256(bytes("1")),
+                block.chainid,
+                address(this)
+            )
+        );
     }
 
     struct FillParams {
@@ -48,6 +71,37 @@ contract EswapUniswapXSettlement is Ownable {
         PoolKey standardPoolKey;
         uint256 minAmountOut;
         uint256 deadline;
+        uint256 nonce;
+        bytes signature;
+    }
+
+    /// @dev EIP-712 digest of a trader-signed fill. Binds EVERY field of both
+    ///      pool keys, not just the hooks address: the fee/tick spacing and
+    ///      currencies select the actual execution venue, so leaving them free
+    ///      would let a filler substitute a hostile pool at the same hook.
+    function hashFill(FillParams calldata p) public view returns (bytes32) {
+        return keccak256(
+            abi.encode(
+                FILL_TYPEHASH,
+                p.trader,
+                p.marginToken,
+                p.margin,
+                p.leverage,
+                Currency.unwrap(p.key.currency0),
+                Currency.unwrap(p.key.currency1),
+                p.key.fee,
+                p.key.tickSpacing,
+                p.key.hooks,
+                Currency.unwrap(p.standardPoolKey.currency0),
+                Currency.unwrap(p.standardPoolKey.currency1),
+                p.standardPoolKey.fee,
+                p.standardPoolKey.tickSpacing,
+                p.standardPoolKey.hooks,
+                p.minAmountOut,
+                p.deadline,
+                p.nonce
+            )
+        );
     }
 
     function fill(FillParams calldata p) external {
@@ -55,6 +109,16 @@ contract EswapUniswapXSettlement is Ownable {
         if (p.margin == 0) revert InvalidAmount();
         if (p.leverage < 2) revert InvalidLeverage();
         if (block.timestamp > p.deadline) revert DeadlineExpired();
+
+        // [AUDIT H-02] Consent before the margin transferFrom. The trader may
+        // fill itself; otherwise it must have signed this exact payload. A
+        // one-shot nonce prevents signature replay.
+        if (msg.sender != p.trader) {
+            if (fillNonceUsed[p.trader][p.nonce]) revert NonceAlreadyUsed();
+            fillNonceUsed[p.trader][p.nonce] = true;
+            bytes32 digest = keccak256(abi.encodePacked("\x19\x01", DOMAIN_SEPARATOR, hashFill(p)));
+            if (!SignatureChecker.isValidSignatureNow(p.trader, digest, p.signature)) revert InvalidTraderSignature();
+        }
 
         address solver = msg.sender;
         uint256 borrow = p.margin * (uint256(p.leverage) - 1);

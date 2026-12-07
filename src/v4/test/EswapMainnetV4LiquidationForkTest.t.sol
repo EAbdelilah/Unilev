@@ -202,8 +202,12 @@ for (uint256 i = 0; i < 6; i++) {
         deployCodeTo("EswapMarginHook.sol:EswapMarginHook", abi.encode(address(pm), address(priceFeed), _hookLogic, _hookLogic2, address(this)), hookAddr);
         hook = EswapMarginHook(payable(hookAddr));
         router = new EswapRouter(IPoolManager(address(pm)));
+        router.setTrustedHook(address(hook));
         hook.setRouterAndMinCollateralUsd(address(router), 0);
         router.setSolverWhitelist(solver, true);
+        // H-01: a registered solver's wallet is only drawn when the solver
+        // initiates the fill, so whitelist it as an executor for the relay.
+        router.setExecutorWhitelist(solver, true);
         // [AUDIT MED-4] rebalance requires trader-or-whitelisted-executor.
         router.setExecutorWhitelist(keeper, true);
 
@@ -335,8 +339,8 @@ function _tokenDecimals(address token) internal view returns (uint8 d) {
             deadline: block.timestamp + 15 minutes,
 minAmountOut: 0
         });
-        vm.prank(trader);
-        router.swapMultiPool(params);
+        vm.prank(solver);
+        router.swapMultiPoolFor(params, trader);
 
         (, collateral, borrowed,,,, tl, tu, liq) = hook.positions(hookLocalKey.toId(), trader);
         assertGt(collateral, 0, "collateral recorded");

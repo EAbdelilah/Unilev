@@ -137,6 +137,8 @@ contract DeployUnichainSepolia is Script {
 
         // 5. Deploy router
         EswapRouter router = new EswapRouter(IPoolManager(address(pm)));
+        // [AUDIT C-01] Pin opens to the one real hook.
+        router.setTrustedHook(address(hook));
         console.log("Router deployed at:", address(router));
         EswapRouterExt routerExt = new EswapRouterExt(IPoolManager(address(pm)), address(router));
         console.log("RouterExt deployed at:", address(routerExt));

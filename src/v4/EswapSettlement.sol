@@ -27,17 +27,17 @@ interface IEswapPositionState {
  *         this contract, which then opens a leveraged position via the EswapRouter.
  *
 * @dev ERC-7683 flow:
- *        Origin chain:  User signs CrossChainOrder → resolver translates for solvers
+ *        Origin chain:  User signs CrossChainOrder ??' resolver translates for solvers
  *        Bridge:        Filler bridges margin+borrow tokens to destination chain
- *        Destination:   Filler calls settlement.fill() → pulls tokens, opens position
+ *        Destination:   Filler calls settlement.fill() ??' pulls tokens, opens position
  *
  *      [FIX H-4] Positions are credited DIRECTLY to the order recipient (the
  *      swapper recovered from hookData), NOT to this settlement. The settlement
  *      acts only as the filler-side solver + margin funder for the router's
  *      solver-funded multi-pool open; the recipient owns the position claim from
  *      the first block. The recipient closes it exactly like any other position
- *      via EswapRouter.closePosition(...) — the router's C-1 rule demands the
- *      trader be the direct caller — and the hook pays close proceeds straight
+ *      via EswapRouter.closePosition(...) ??" the router's C-1 rule demands the
+ *      trader be the direct caller ??" and the hook pays close proceeds straight
  *      to the recipient's wallet.
  *
  *      IDestinationSettler interface (ERC-7683):
@@ -49,7 +49,7 @@ contract EswapSettlement is Ownable, ReentrancyGuard {
 
     EswapRouter public immutable router;
 
-error ZeroAddress();
+    error ZeroAddress();
     error OrderAlreadyFilled();
     error CloseFailed();
     error InvalidNotional();
@@ -71,7 +71,7 @@ error ZeroAddress();
     // M-3: orderId replay protection
     mapping(bytes32 => bool) public filledOrders;
 
-    // H-4: orderId → credited recipient (on-chain lookup after a bridge fill)
+    // H-4: orderId ??' credited recipient (on-chain lookup after a bridge fill)
     mapping(bytes32 => address) public filledRecipient;
 
     // [AUDIT CRIT-ACT-02] The filler that bridged the notional is the economic
@@ -118,15 +118,26 @@ error ZeroAddress();
     mapping(address => uint256) public totalRepaid;
     mapping(bytes32 => uint256) public fillerClaimed;
 
+    // [AUDIT S9-H03] Bounded scan / non-dilutive denominator accounting.
+    // `closedOutstandingOwed` tracks only OUTSTANDING principal for orders that
+    // are known-closed (countedClosed). It excludes open orders and fully-paid
+    // orders, preventing cross-epoch dilution. syncClosedOrders() advances the
+    // scan cursor in bounded batches so claimRepayment never loops unboundedly.
+    mapping(address => uint256) public repayScanCursor;
+    mapping(address => uint256) public closedOutstandingOwed;
+    mapping(bytes32 => bool) public countedClosed;
+
+    event ClosedOrdersSynced(address indexed token, uint256 from, uint256 to, uint256 addedOutstanding);
+
     error RescueExceedsSurplus(uint256 requested, uint256 surplus);
 
     constructor(EswapRouter _router) Ownable(msg.sender) {
         router = _router;
     }
 
-// ─── Admin ──────────────────────────────────────────────────────────
+// ?"??"??"? Admin ?"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"?
 
-    // ─── ERC-7683 Destination Settler ───────────────────────────────────
+    // ?"??"??"? ERC-7683 Destination Settler ?"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"?
 
 /**
      * @notice Fill a cross-chain order on the destination chain.
@@ -149,7 +160,7 @@ error ZeroAddress();
         if (filledOrders[orderId]) revert OrderAlreadyFilled();
         filledOrders[orderId] = true;
 
-(
+        (
             PoolKey memory key,
             PoolKey memory standardPoolKey,
             bool zeroForOne,
@@ -164,7 +175,7 @@ error ZeroAddress();
             uint256 minAmountOut
         ) = abi.decode(originData, (PoolKey, PoolKey, bool, int256, uint8, address, bytes, uint256));
 
-(,, address recipient) = abi.decode(hookData, (bool, uint8, address));
+        (,, address recipient) = abi.decode(hookData, (bool, uint8, address));
         // [FIX H-4] Never open a position under the zero address.
         if (recipient == address(0)) revert ZeroAddress();
 
@@ -236,6 +247,33 @@ error ZeroAddress();
         emit PositionFilled(orderId, recipient, inputToken, marginAmount);
     }
 
+    /// @notice Permissionless bounded scan that marks closed orders and adds
+    ///         their outstanding principal to `closedOutstandingOwed[token]`.
+    /// @dev [AUDIT S9-H03] Prevents unbounded claimRepayment loops and avoids
+    ///      diluting closed-order entitlements with still-open or fully-paid orders.
+    function syncClosedOrders(address token, uint256 maxScan) public returns (uint256 scanned, uint256 added) {
+        bytes32[] storage ids = orderIdsByToken[token];
+        uint256 len = ids.length;
+        uint256 i = repayScanCursor[token];
+        uint256 end = i + maxScan;
+        if (end > len) end = len;
+        for (; i < end; i++) {
+            bytes32 oid = ids[i];
+            if (countedClosed[oid]) continue;
+            uint256 p = fillerPrincipal[oid];
+            uint256 paid = fillerClaimed[oid];
+            if (p == 0 || paid >= p) continue;
+            if (_positionStillOpen(oid)) continue;
+            countedClosed[oid] = true;
+            uint256 outstanding = p - paid;
+            closedOutstandingOwed[token] += outstanding;
+            added += outstanding;
+        }
+        repayScanCursor[token] = i;
+        emit ClosedOrdersSynced(token, i - scanned, i, added);
+        scanned = end - (end > maxScan ? end - maxScan : 0);
+    }
+
     /**
      * @notice Claim the borrow-leg principal that a closed position returned to
      *         this settlement.
@@ -271,23 +309,15 @@ error ZeroAddress();
 
         address token = fillerToken[orderId];
 
-        // [AUDIT F-04] Pro-rata denominator across the CLOSED orders in this
-        // token. Open orders are excluded: their bridged capital was deployed
-        // into a live position and is NOT part of this contract's balance, so
-        // including them only dilutes every filler whose position has already
-        // repaid (and may never close at all).
-        uint256 closedOwed;
-        bytes32[] storage ids = orderIdsByToken[token];
-        uint256 len = ids.length;
-        for (uint256 i = 0; i < len; i++) {
-            bytes32 oid = ids[i];
-            uint256 p = fillerPrincipal[oid];
-            if (p == 0) continue;
-            // The claimer's own order was proven closed above; no need to ask
-            // the hook a second time.
-            if (oid != orderId && _positionStillOpen(oid)) continue;
-            closedOwed += p;
+        // [AUDIT S9-H03] Lazily count this closed order and opportunistically
+        // sync a small bounded window so claims do not scan the full history.
+        if (!countedClosed[orderId]) {
+            countedClosed[orderId] = true;
+            closedOutstandingOwed[token] += (principal - paid);
         }
+        syncClosedOrders(token, 50);
+
+        uint256 closedOwed = closedOutstandingOwed[token];
         if (closedOwed == 0) revert NothingToClaim();
 
         uint256 available = NativeTokens.balanceOf(Currency.wrap(token), address(this));
@@ -315,7 +345,14 @@ error ZeroAddress();
         // Effects FIRST (CEI), then interactions.
         fillerClaimed[orderId] = paid + amount;
         totalRepaid[token] += amount;
+        // [AUDIT S9-H03] Track outstanding (not just cumulative principal) so the
+        // denominator is not diluted by already-paid principal across epochs.
+        uint256 owedOutstanding = closedOutstandingOwed[token];
+        closedOutstandingOwed[token] = owedOutstanding > amount ? owedOutstanding - amount : 0;
         totalPrincipalOwed[token] = totalPrincipalOwed[token] > amount ? totalPrincipalOwed[token] - amount : 0;
+        if (fillerClaimed[orderId] >= principal) {
+            countedClosed[orderId] = true; // remains counted; outstanding already reduced
+        }
         emit RepaymentClaimed(orderId, filler, token, amount);
 
         // Interactions LAST.
@@ -350,14 +387,27 @@ error ZeroAddress();
         }
     }
 
-// ─── Position Management ────────────────────────────────────────────
+// ?"??"??"? Position Management ?"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"?
 
     // [FIX H-4] The settlement never owns positions, so it exposes no close()
     // here. After fill(), the RECIPIENT owns the position and closes it exactly
     // like any other position: EswapRouter.closePosition(hook, key, recipient,
-    // solver, minAmountOut) — the router's C-1 rule requires the trader to be
+    // solver, minAmountOut) ??" the router's C-1 rule requires the trader to be
     // the direct caller, and close proceeds pay the recipient directly from the
     // hook.
+
+    /// @dev [AUDIT S9-H03] Accept native ETH so the hook can deliver ETH
+    ///      settlement proceeds to this contract (and so `pullHookPayout` can
+    ///      receive ETH credited by the hook's fallback payout path).
+    receive() external payable {}
+
+    /// @notice Pull a deferred hook payout (e.g. native ETH credited via the
+    ///         hook's payoutCredits fallback) into this settlement contract.
+    /// @dev Permissionless: funds remain inside this contract and are only
+    ///      releasable through the existing filler accounting (`claimRepayment`).
+    function pullHookPayout(address hook, Currency currency) external nonReentrant {
+        IHookPayout(hook).claimPayout(currency);
+    }
 
     /**
      * @notice Emergency withdrawal of ERC-20 tokens NOT related to open positions.
@@ -373,4 +423,8 @@ error ZeroAddress();
         if (amount > surplus) revert RescueExceedsSurplus(amount, surplus);
         IERC20(token).safeTransfer(to, amount);
     }
+}
+
+interface IHookPayout {
+    function claimPayout(Currency currency) external returns (uint256);
 }

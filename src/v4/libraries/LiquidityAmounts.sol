@@ -2,6 +2,7 @@
 pragma solidity ^0.8.24;
 
 import {TickMath} from "./TickMath.sol";
+import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 
 /**
  * @title LiquidityAmounts
@@ -28,7 +29,7 @@ library LiquidityAmounts {
         returns (uint128 liquidity)
     {
         if (sqrtRatioAX96 > sqrtRatioBX96) (sqrtRatioAX96, sqrtRatioBX96) = (sqrtRatioBX96, sqrtRatioAX96);
-        liquidity = uint128((amount1 << 96) / (sqrtRatioBX96 - sqrtRatioAX96));
+        liquidity = uint128(FullMath.mulDiv(amount1, uint256(1) << 96, uint256(sqrtRatioBX96) - uint256(sqrtRatioAX96)));
     }
 
     function getLiquidityForAmount(
@@ -69,7 +70,7 @@ library LiquidityAmounts {
         returns (uint256 amount1)
     {
         if (sqrtRatioAX96 > sqrtRatioBX96) (sqrtRatioAX96, sqrtRatioBX96) = (sqrtRatioBX96, sqrtRatioAX96);
-        amount1 = (uint256(liquidity) * (uint256(sqrtRatioBX96) - sqrtRatioAX96)) / (1 << 96);
+        amount1 = FullMath.mulDiv(uint256(liquidity), uint256(sqrtRatioBX96) - uint256(sqrtRatioAX96), uint256(1) << 96);
     }
 
     /// @notice [AUDIT F-06] Mark-to-market of an LP band: the token0/token1

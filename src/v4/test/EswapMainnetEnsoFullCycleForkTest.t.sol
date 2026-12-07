@@ -296,6 +296,11 @@ contract EswapMainnetEnsoFullCycleForkTest is Test, IUnlockCallback {
         uint256 margin = notional / leverage;
         uint256 solverPrincipal = margin;
 
+        // H-01: the adapter relays the aggregator open, so the registered solver
+        // must bond the borrow leg before the third-party fill can draw it.
+        vm.prank(solver);
+        router.depositBorrowEscrow(MAINNET_USDC, solverPrincipal);
+
         EswapRouter.AggregatorRoute memory route = EswapRouter.AggregatorRoute({
             exchangeProxy: MainnetEnsoRoute.EXCHANGE_PROXY,
             tokenIn: MainnetEnsoRoute.TOKEN_IN,

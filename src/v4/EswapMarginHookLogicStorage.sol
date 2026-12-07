@@ -298,6 +298,17 @@ abstract contract EswapMarginHookLogicStorage {
     ///      blacklisted address can route proceeds to a clean one.
     mapping(address => address) internal payoutRedirect;
 
+    /// @dev [AUDIT M-01] Two-step ownership handoff. Appended LAST so every
+    ///      earlier slot is unchanged; mirrored at the same position in
+    ///      EswapMarginHook. A single-step transfer could permanently brick
+    ///      governance on a typo, which matters most during a Safe migration.
+    address public pendingOwner;
+
+    /// @dev [AUDIT S9-C01] Aggregate raw-token reserve backing `payoutCredits`.
+    ///      Appended LAST (after pendingOwner) to preserve layout. Prevents
+    ///      settlement from spending raw tokens that belong to credited payouts.
+    mapping(Currency => uint256) internal payoutCreditsTotal;
+
     bytes32 constant TRADER_BASE = keccak256("TRADER");
     bytes32 constant BORROW_BASE = keccak256("BORROW");
     bytes32 constant LEVERAGE_BASE = keccak256("LEVERAGE");

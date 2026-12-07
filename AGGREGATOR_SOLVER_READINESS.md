@@ -4,10 +4,16 @@
 CoW / UniswapX / 1inch-Fusion settlement, direct solver intents and external
 solver economics on **Base mainnet (chainId 8453)**.
 
-**Verdict: GO on the code. Both original blockers are closed on chain.**
+**Verdict: GO on the code after the 2026-12-03 self-audit fixes. Both original blockers are closed on chain.**
 Every pillar was re-verified against the code at `HEAD`, against the *deployed*
-bytecode on Base, and against live fills. No allowance leak, no fund-siphoning
-path, no solver-seniority inversion, and no MEV-to-bad-debt path was found.
+bytecode on Base, and against live fills. That verification missed the
+`params.key.hooks` claim-mint primitive later found by the 2026-12-03 full
+self-audit (C-01), so the earlier "no fund-siphoning path" statement was wrong
+for that tree. C-01, H-01 and H-02 are now fixed in source (see
+`AUDIT_SELF_2026-12-03.md`); the fix requires a router redeploy plus the
+one-shot `setTrustedHook` and the hook-timelock `setRouterAndMinCollateralUsd`
+round trip before it is live. No allowance leak, solver-seniority inversion, or
+MEV-to-bad-debt path was found.
 
 This is a **code** verdict, not a launch verdict. §9 scores the whole go-live:
 **submission readiness ≈ 95 %**, **revenue readiness ≈ 35 %** — the gap is trust
@@ -94,21 +100,31 @@ or a mainnet transaction you can re-verify.
 
 ## 1. Phase 1 — Aggregator routing & security conformance
 
-### 1.1 Allowance & fund-siphoning guards — **PASS**
+### 1.1 Allowance & fund-siphoning guards — **PASS after the 2026-12-03 C-01/H-01 fixes**
+
+> **Correction (2026-12-03):** the original PASS predated the full self-audit that
+> found C-01. `_requireTrustedHook` now pins `params.key.hooks` to the
+> governance-set hook on every open, and `standardPoolKey.hooks` must be zero.
+> The solver-authorisation step below also now requires the solver to be the
+> caller unless the borrow is fully bonded in `erc20BorrowEscrow` (H-01). A
+> governance-whitelisted settlement is treated as solver-consented only because
+> the CoW settlement binds `params.solver` to its caller; direct third parties
+> get no waiver. Those changes are in source and need a router redeploy to go
+> live.
 
 The fill leg and the accounting leg are deliberately split across the
 PoolManager lock:
 
 | Stage | Function | Lock state | What it does |
 |---|---|---|---|
-| prefill | `_aggregatorPrefill` (`EswapRouter.sol:1143-1270`) | **outside** `manager.unlock` | pulls margin + escrowed borrow into the router, `forceApprove(proxy, notional)`, executes the real aggregator calldata, measures output, `forceApprove(proxy, 0)` |
-| settle | `_aggregatorSettle` (`EswapRouter.sol:1280-1342`) | **inside** `manager.unlock` | `registerMarginOpen` → `mint` 6909 claim → `sync` → `safeTransfer` → `settle` → `registerSolverDebt` → ETH refund → optional `deployCollateral` |
+| prefill | `_aggregatorPrefill` (`EswapRouter.sol:1204-1348`) | **outside** `manager.unlock` | pulls margin + escrowed borrow into the router, `forceApprove(proxy, notional)`, executes the real aggregator calldata, measures output, `forceApprove(proxy, 0)` |
+| settle | `_aggregatorSettle` (`EswapRouter.sol:1350-1421`) | **inside** `manager.unlock` | `registerMarginOpen` → `mint` 6909 claim → `sync` → `safeTransfer` → `settle` → `registerSolverDebt` → ETH refund → optional `deployCollateral` |
 
 Order inside `_aggregatorPrefill` (verbatim):
 
 1. `block.timestamp > params.deadline` → `DeadlineExpired`
 2. `notional = margin + margin*(leverage-1)`
-3. solver authorisation: `registeredSolvers[solver]` **OR** `erc20BorrowEscrow[solver][borrowToken] >= borrow` **OR** `solverAuthorizedByIntent`
+3. solver authorisation: (the solver is the caller **AND** `registeredSolvers[solver]`) **OR** `erc20BorrowEscrow[solver][borrowToken] >= borrow`. The aggregator entrypoint has no settlement or intent leg, so a third party can only draw a solver's wallet with the solver's own escrow bond (H-01). (The CoW settlement exemption exists only on the multi-pool path, where the settlement binds `params.solver` to its caller.)
 4. `solverNotionalCap` bound
 5. whitelist / standard-pool currency match / `tokenIn` / `tokenOut` / `sellAmount` checks → `AggregatorRouteMismatch`
 6. native legs rejected (`route.value != 0` → `AggregatorNativeLegUnsupported`)
@@ -193,7 +209,7 @@ the rest of the suite uses:
 (`test_MinAmountOut_RevertsBelowMinimum`, exact `SwapOutputBelowMinimum(2.5e18, 2.99e18)`).
 
 `BalanceDelta` packing is keyed to the **pool's** currency ordering, not to
-`(input, output)` (`EswapRouter.sol:1337-1341`):
+`(input, output)` (`EswapRouter.sol:1409-1412`):
 
 ```
 zeroForOne : packed = (negNotional << 128) | output          → d0 = -notional, d1 = +output
