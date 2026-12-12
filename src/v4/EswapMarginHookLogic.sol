@@ -180,17 +180,16 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
         (BalanceDelta addDelta,) = manager.modifyLiquidity(
             std, IPoolManager.ModifyLiquidityParams(tickLower, tickUpper, int128(liquidity), 0), ""
         );
-        _netLiquidityDelta(std, addDelta);
         uint256 funded0 = addDelta.amount0() < 0 ? uint256(int256(-addDelta.amount0())) : 0;
         uint256 funded1 = addDelta.amount1() < 0 ? uint256(int256(-addDelta.amount1())) : 0;
         if (funded0 > cap0 || funded1 > cap1) revert StakeCapExceeded();
         // Ledger bookkeeping: the staked share of the obligation is no longer
         // claim-backed (it lives in LP), so move it from `insuranceFund` to
-        // `insuranceStaked`. Unstake credits it back (+ any fees). This keeps
-        // insuranceFund + insuranceStaked equal to the claim-backed basis and
-        // never double-counts the principal.
+        // `insuranceStaked` BEFORE settling deltas, so S9-C01 burnable-claim
+        // accounting allows the insurance-backed PM claims to be burned.
         insuranceFund[std.currency0] = insuranceFund[std.currency0] - funded0;
         insuranceFund[std.currency1] = insuranceFund[std.currency1] - funded1;
+        _netLiquidityDelta(std, addDelta);
         insuranceStakedLiquidity[poolId] += liquidity;
         insuranceStakedInPool[poolId][std.currency0] += funded0;
         insuranceStakedInPool[poolId][std.currency1] += funded1;
@@ -389,6 +388,19 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
         // outage can no longer switch liquidation off.
         _cachePrice(Currency.unwrap(boughtCurrency));
         if (borrowedAmount > 0) _cachePrice(Currency.unwrap(inputCurrency));
+
+        // [AUDIT S12-09] At high leverage (>=10x, where maintenance is clamped
+        // at 105% and initial C/D before fees is L/(L-1) <= 1.111), swap spread +
+        // opening fee can leave the freshly opened position already below
+        // maintenance and liquidatable in the very same block. Fail the open
+        // instead of creating an instant-liquidation trap when both legs are priced.
+        if (leverage >= 10 && borrowedAmount > 0) {
+            uint256 collUsd = _usdValueOf(Currency.unwrap(boughtCurrency), positionCollateral);
+            uint256 debtUsd = _usdValueOf(Currency.unwrap(inputCurrency), borrowedAmount);
+            if (collUsd > 0 && debtUsd > 0 && EswapMarginLib.isLiquidatable(collUsd, debtUsd, leverage)) {
+                revert PositionOpensLiquidatable();
+            }
+        }
     }
 
     // ─── [AUDIT F-08] Non-reverting payout surface ────────────────────────────
@@ -481,8 +493,9 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
             int24 lowerTick = floorGrid + spacing;
             return (lowerTick, lowerTick + spacing * 10);
         }
-        // Token1-only: range sits at/below the grid so current price is above it.
-        int24 upperTick = (r != 0) ? floorGrid + spacing : floorGrid;
+        // Token1-only: range sits at/below current tick so current price is above it.
+        // [S10-C03] Use floorGrid always (Euclidean floor) so upperTick <= currentTick.
+        int24 upperTick = floorGrid;
         return (upperTick - spacing * 10, upperTick);
     }
 

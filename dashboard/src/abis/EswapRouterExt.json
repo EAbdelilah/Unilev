@@ -152,8 +152,8 @@
             },
             {
               "name": "executorTipBps",
-              "type": "uint8",
-              "internalType": "uint8"
+              "type": "uint16",
+              "internalType": "uint16"
             }
           ]
         },
@@ -214,8 +214,8 @@
         },
         {
           "name": "executorTipBps",
-          "type": "uint8",
-          "internalType": "uint8"
+          "type": "uint16",
+          "internalType": "uint16"
         }
       ],
       "stateMutability": "view"
@@ -633,8 +633,8 @@
             },
             {
               "name": "executorTipBps",
-              "type": "uint8",
-              "internalType": "uint8"
+              "type": "uint16",
+              "internalType": "uint16"
             }
           ]
         }

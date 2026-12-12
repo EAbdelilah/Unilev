@@ -148,7 +148,7 @@ contract DeployBase is Script {
         // PriceFeed bound: Unichain's ETH/USD aggregator has a ~24h heartbeat, so
         // a 1h cap would make the USDC price read 0 for most of the day.
         UsdcTwapFeed usdcTwap =
-            new UsdcTwapFeed(USDC_WETH_V3_POOL, ETH_USD_FEED, TWAP_WINDOW, USDC, WETH, 24 hours);
+            new UsdcTwapFeed(USDC_WETH_V3_POOL, ETH_USD_FEED, TWAP_WINDOW, USDC, WETH, 24 hours, USDC_USD_FEED, L2_SEQUENCER_UPTIME_FEED);
         priceFeed.setPriceFeed(USDC, address(usdcTwap), 18);
         console.log(string.concat("Configured USDC TWAP adapter: ", vm.toString(address(usdcTwap))));
         priceFeed.setSequencerUptimeFeed(L2_SEQUENCER_UPTIME_FEED);

@@ -3,13 +3,7 @@ pragma solidity ^0.8.24;
 
 import {AggregatorV3Interface} from "@chainlink/contracts/src/v0.8/shared/interfaces/AggregatorV3Interface.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
-
-interface ISequencerUptimeFeed {
-    function latestRoundData()
-        external
-        view
-        returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound);
-}
+import {SequencerGuard} from "./libraries/SequencerGuard.sol";
 
 interface IERC20Decimals {
     function decimals() external view returns (uint8);
@@ -189,14 +183,10 @@ contract PriceFeed {
      *      is registered (caller decides how to handle missing feeds).
      */
     function _getValidatedPrice(address token) internal view returns (uint256 price18) {
-        // L2 sequencer uptime check (skipped if feed not configured yet)
-        if (sequencerUptimeFeed != address(0)) {
-            (, int256 seqAnswer, uint256 startedAt,,) = ISequencerUptimeFeed(sequencerUptimeFeed).latestRoundData();
-            // [AUDIT HIGH-12] Only 0 (UP) and 1 (DOWN) are valid answers; malformed
-            // values must not pass, and a feed that never started must be rejected.
-            if (seqAnswer == 1 || (seqAnswer != 0 && seqAnswer != 1)) revert SequencerDown();
-            if (startedAt == 0 || block.timestamp < startedAt + GRACE_PERIOD_TIME) revert GracePeriodNotMet();
-        }
+        // [AUDIT S12-05] Fully validated L2 sequencer gate: answer, round
+        // completeness, feed liveness and the post-restart grace period are all
+        // enforced (skipped only when no uptime feed is configured for the chain).
+        SequencerGuard.requireSequencerUp(sequencerUptimeFeed);
 
         address feed = priceFeeds[token];
         if (feed == address(0)) return 0; // feed not registered → caller skips

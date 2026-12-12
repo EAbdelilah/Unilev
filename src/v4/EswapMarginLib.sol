@@ -195,4 +195,17 @@ library EswapMarginLib {
             useAmount0
         );
     }
+
+    function bandTokenAmounts(uint160 sqrtPriceX96, int24 tickLower, int24 tickUpper, uint128 liquidity)
+        public
+        pure
+        returns (uint256 amount0, uint256 amount1)
+    {
+        return LiquidityAmounts.getAmountsForLiquidity(
+            sqrtPriceX96,
+            TickMath.getSqrtRatioAtTick(tickLower),
+            TickMath.getSqrtRatioAtTick(tickUpper),
+            liquidity
+        );
+    }
 }

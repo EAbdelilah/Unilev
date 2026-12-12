@@ -1084,10 +1084,11 @@ check('protocol quote returns a positive output', q.eswapOut > 0n)
       )
     }
 
-    // ── buildPlan: the plan builder had three unit errors and no coverage ────
+    // ── buildPlan: the plan builder had unit errors and no coverage ──────────
     // It is production code that nothing in the fork suite exercised, because
-    // the suite hand-rolls its own plan. These checks pin the three floors to
-    // their currencies and the flash size to the notional.
+    // the suite hand-rolls its own plan. These checks pin the two ACTIVE floors
+    // to their currencies, the flash size to the margin, and `minVenueOut` to 0
+    // (S12-08 removed the structurally dead unwind leg).
     const executor = new EswapExecutor(client, wallet, { executorAddress })
     const buildOpts = {
       hook,
@@ -1113,10 +1114,14 @@ check('protocol quote returns a positive output', q.eswapOut > 0n)
       plan.minCloseOut === 1_000n,
       `minCloseOut=${plan.minCloseOut} (caller-supplied USDC; must not be re-derived from ETH)`,
     )
+    // [AUDIT S12-08] The venue leg was removed: `closePosition` already settles
+    // the trader in the debt currency (== flashAsset for this always-LONG open),
+    // so there is nothing left for an external venue to swap. `minVenueOut` must
+    // therefore be 0 — the contract rejects anything else (`VenueLegRemoved`).
     check(
-      'buildPlan slips minVenueOut but keeps it in the flash asset',
-      plan.minVenueOut > 0n && plan.minVenueOut < buildOpts.venueQuoteOut,
-      `minVenueOut=${plan.minVenueOut} < venueQuoteOut=${buildOpts.venueQuoteOut}`,
+      'buildPlan emits minVenueOut = 0 (the contract has no venue leg)',
+      plan.minVenueOut === 0n,
+      `minVenueOut=${plan.minVenueOut} (S12-08 removed the dead unwind leg)`,
     )
     check(
       'buildPlan sizes the flash to the MARGIN, matching the contract invariant',
@@ -1135,9 +1140,10 @@ check('protocol quote returns a positive output', q.eswapOut > 0n)
       'zero minCloseOut rejected',
     )
     check(
-      'buildPlan refuses a zero venue quote rather than defaulting it',
-      rejects(() => executor.buildPlan(eswapQuote, { ...buildOpts, venueQuoteOut: 0n })),
-      'zero venueQuoteOut rejected',
+      'buildPlan ignores the deprecated venueQuoteOut and still emits minVenueOut = 0',
+      executor.buildPlan(eswapQuote, { ...buildOpts, venueQuoteOut: 0n }).minVenueOut === 0n &&
+        executor.buildPlan(eswapQuote, { ...buildOpts, venueQuoteOut: 123n }).minVenueOut === 0n,
+      'venueQuoteOut is accepted for source compatibility but no longer sizes a floor',
     )
 
     // A round-trip quote must not be usable as an open quote without complaint:
@@ -1371,7 +1377,9 @@ check('protocol quote returns a positive output', q.eswapOut > 0n)
     solver,
     venue: venueAddress,
     venueData: '0x',
-    minVenueOut: ARB.minOut,
+    // [AUDIT S12-08] No venue leg exists: `closePosition` already settles the
+    // trader in the debt currency, so a non-zero floor is rejected on-chain.
+    minVenueOut: 0n,
     minProfit: ARB.minProfit,
     deadline: BigInt(Math.floor(Date.now() / 1000) + 600),
   }
@@ -1507,6 +1515,9 @@ const canaryHash = await wallet.writeContract({
     multiAssetFlash: '0x3d8e964b',
     flashTooLarge: '0xeb4cbe39',
     venueNotAllowed: '0x44ba6b8d',
+    // [AUDIT S12-08] `VenueLegRemoved()` — a plan asked for a floor the
+    // executor no longer has a leg to enforce.
+    venueLegRemoved: '0x049122c0',
   } as const
 
   // `dryRunArbitrage` is declared POSITIONALLY in `EXECUTOR_ABI`, so viem takes an
@@ -1572,11 +1583,15 @@ const canaryHash = await wallet.writeContract({
     .catch((err) => ({ ok: false as const, err: String(err) }))
 
   if (balancerProbe.ok) {
-    const [, repay, touched] = balancerProbe.r.result as readonly bigint[]
+    // [AUDIT S12-08] Outputs are (pnl, opened, closed, venueOut). The old
+    // `[, repay, touched]` destructuring read `opened` as `repay` and `closed`
+    // as `touchedStandardPool`, which is exactly the mislabelling that made the
+    // off-chain gate refuse every successful round trip.
+    const [pnl, opened, closed] = balancerProbe.r.result as readonly bigint[]
     check(
       'Balancer flash entrypoint reaches settlement',
       true,
-      `repay=${repay} touchedStandardPool=${touched}`,
+      `pnl=${pnl} opened=${opened} closed=${closed}`,
     )
   } else {
     // Judge on the SELECTOR, not the error name: viem reports an undecodable
@@ -1602,17 +1617,16 @@ const canaryHash = await wallet.writeContract({
     )
   }
 
-  // ── Independent venue: unwind through Uniswap V3, not the hook's own pool ──
-  // This is the section that decides whether the strategy is capable of
-  // profiting at all. Everything above proves the system is honest; this proves
-  // it is not structurally self-cancelling.
-  //
-  // Two things are asserted, and both matter:
-  //   1. The venue resolves the CANONICAL V3 pool from the factory and refuses
-  //      anything else, so the unwind price is real rather than self-reported.
-  //   2. The unwind actually settles: the round trip reaches the venue's swap and
-  //      the venue ends holding nothing.
-  section('Independent unwind venue (Uniswap V3, different pool from the hook)')
+  // ── Venue leg is REMOVED (S12-08) ─────────────────────────────────────────
+  // The old section drove the round trip through an independent V3 venue and
+  // asserted the unwind settled. That path could never run: `closePosition`
+  // settles the trader in the position's DEBT currency, which for the adapter's
+  // always-LONG open is the flash asset, so the executor never held collateral
+  // to unwind. The venue swap was dead code that reported a floor it could not
+  // enforce. What remains testable is (a) a plan can still carry a venue for ABI
+  // compatibility, (b) the executor never calls it, and (c) a non-zero venue
+  // floor is rejected rather than silently ignored.
+  section('Venue leg removed (S12-08) — plan stays ABI-compatible, venue is not called')
 
   // venueData = abi.encode(feeTier, sqrtPriceLimitX96)
   const v3VenueData = encodeAbiParameters([{ type: 'uint24' }, { type: 'uint160' }], [V3_FEE_TIER, 0n])
@@ -1633,12 +1647,8 @@ const canaryHash = await wallet.writeContract({
     `actualOwner=${v3Owner} executor=${executorAddress} match=${v3Owner.toLowerCase() === executorAddress.toLowerCase()}`,
   )
 
-  // Drive the round trip through the independent venue.
-  //
-  // The expected outcome is NOT profit. ESWAP's open is levered and fills against
-  // its own V4 pool; the V3 unwind pays a different price; and at a $0.01 size the
-  // fee spread cannot be recovered. What must be true is that the venue is
-  // REACHED and settles, and that any failure is economic rather than structural.
+  // A plan may still name the independent venue; the executor must ignore it and
+  // report `venueOut == 0` because the close already returned the flash asset.
   const v3Plan: ArbPlan = { ...primaryPlan, venue: v3VenueAddress, venueData: v3VenueData }
   try {
     const sim = await client.simulateContract({
@@ -1648,47 +1658,38 @@ const canaryHash = await wallet.writeContract({
       args: [planToArray(v3Plan)],
       account,
     })
-    const [venueOut, repay, touched, profit] = sim.result as readonly bigint[]
+    const [pnl, opened, closed, venueOut] = sim.result as readonly bigint[]
     check(
-      'independent venue unwind SETTLES and reports its own economics',
+      'plan with a venue still simulates (ABI compatibility kept)',
       true,
-      `venueOut=${venueOut} repay=${repay} touchedStandardPool=${touched} profit=${profit}`,
+      `pnl=${pnl} opened=${opened} closed=${closed} venueOut=${venueOut}`,
     )
-    // The decisive assertion. If this is non-zero the "independent" venue is in
-    // fact routing through the same liquidity as the hook's fill, and the whole
-    // premise of the venue is false.
     check(
-      'independent venue does NOT route through the hook standard pool',
-      touched === 0n,
-      `touchedStandardPool=${touched} (must be 0 — the unwind is a different AMM)`,
+      'executor reports venueOut = 0 — the dead unwind leg is not executed',
+      venueOut === 0n,
+      `venueOut=${venueOut} (must be 0: the close already settles in the flash asset)`,
     )
   } catch (err) {
     const msg = String(err)
     const selector = msg.match(/0x[0-9a-f]{8}/i)?.[0]?.toLowerCase() ?? '0x'
-    // A structural venue fault surfaces as one of the venue's own errors. Their
-    // absence means the venue code ran, which is what this section is checking.
-    const structural =
-      !msg.includes('PoolNotFound') &&
-      !msg.includes('TokenMismatch') &&
-      !msg.includes('BadCallbackCaller') &&
-      !msg.includes('InsufficientOutput')
+    // A venue fault would mean the old dead leg is still wired. Any other revert
+    // is an economic refusal of the same-pool round trip.
+    const venueFault =
+      msg.includes('PoolNotFound') ||
+      msg.includes('TokenMismatch') ||
+      msg.includes('BadCallbackCaller') ||
+      msg.includes('InsufficientOutput') ||
+      selector === SEL.venueLegRemoved
     check(
-      'independent venue unwind is REACHED and structurally sound',
-      structural,
-      structural
-        ? `reverted ${selector} with no venue fault — the swap path ran`
-        : `VENUE BUG: ${selector} — the unwind never happened`,
-    )
-    check(
-      'independent-venue revert is economic (InvariantDrift), not a venue fault',
-      structural && (selector === SEL.invariantDrift || selector === SEL.profitBelowFloor),
-      `${selector} (${SEL.invariantDrift} = InvariantDrift)`,
+      'no venue fault: the removed leg is not reached',
+      !venueFault,
+      venueFault
+        ? `VENUE LEG STILL WIRED: ${selector}`
+        : `reverted ${selector} for economics, not the venue`,
     )
   }
 
-  // The unwind must be atomic. A non-zero WETH or ETH balance means the venue
-  // paid the pool but did not deliver, i.e. the executor's collateral vanished
-  // into the venue instead of reaching the flash repayment.
+  // The venue must never hold value: it is no longer called at all.
   const v3Weth = await client.readContract({
     address: ADDRESSES.weth,
     abi: ERC20_ABI,
@@ -1697,9 +1698,9 @@ const canaryHash = await wallet.writeContract({
   })
   const v3Eth = await client.getBalance({ address: v3VenueAddress })
   check(
-    'independent venue retains no WETH or ETH after the swap',
+    'independent venue retains no WETH or ETH (it is never invoked)',
     v3Weth === 0n && v3Eth === 0n,
-    `WETH=${v3Weth} ETH=${v3Eth} (both must be 0 — the unwind is atomic)`,
+    `WETH=${v3Weth} ETH=${v3Eth} (both must be 0)`,
   )
 
   const oiAfter = await client.readContract({

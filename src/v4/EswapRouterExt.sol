@@ -31,6 +31,10 @@ interface IPriceFeedForTrigger {
     function getAmountInUsd(address token, uint256 amount) external view returns (uint256);
 }
 
+interface IHookPositionEpoch {
+    function positionEpoch(bytes32 poolId, address trader) external view returns (uint256);
+}
+
 // [P0#2] Hook reads needed by the permissionless trigger-order executor:
 // position existence (to distinguish "no position" from "healthy") and live
 // liquidation state (liquidations always win over trigger closes).
@@ -142,6 +146,7 @@ contract EswapRouterExt is Ownable2Step {
     error JitNativeCurrencyUnsupported();
     error NativeInsufficient();
     error HookMismatch();
+    error UnsupportedFeature();
     error InvalidJITSolverSignature();
     error JITNonceUsed();
 
@@ -200,11 +205,16 @@ contract EswapRouterExt is Ownable2Step {
         uint256 minAmountOut;
         uint256 closeDeadline;
         uint256 nonce;
-        uint8 executorTipBps;
+        // [AUDIT S12-06] widened from `uint8`: the old field could only express
+        // 0..255, so the 1000 bps (10%) cap was unreachable dead code and any
+        // value was implicitly authorised. `uint16` makes the cap real.
+        uint16 executorTipBps;
+        // [AUDIT S10-H02] Bind order to the position epoch to prevent cross-epoch replay.
+        uint256 positionEpoch;
     }
 
     bytes32 public constant TRIGGER_ORDER_TYPEHASH = keccak256(
-        "TriggerOrder(bytes32 poolId,uint256 triggerPrice18,bool aboveOrBelow,uint256 minAmountOut,uint256 closeDeadline,uint256 nonce,uint8 executorTipBps)"
+        "TriggerOrder(bytes32 poolId,uint256 triggerPrice18,bool aboveOrBelow,uint256 minAmountOut,uint256 closeDeadline,uint256 nonce,uint16 executorTipBps,uint256 positionEpoch)"
     );
 
     /// @dev Oracle source for the live market price. Points at the SAME Chainlink
@@ -229,12 +239,43 @@ contract EswapRouterExt is Ownable2Step {
     error TriggerNotHit();
     error PositionLiquidatable();
     error InvalidTriggerOrderSignature();
+    error TriggerOrderEpochMismatch();
     error TriggerOrderPoolMismatch();
     error NoActivePosition();
+    // [AUDIT S12-06] Strict signed-order bounds. A trigger order is the ONLY way
+    // the ext can force a close on the trader's position, so an order that the
+    // trader could not have meant (zero price, zero payout floor, absurd tip or
+    // far-future expiry) is rejected at ARM time as well as at execution.
+    error TriggerOrderZeroTriggerPrice();
+    error TriggerOrderZeroMinAmountOut();
+    error TriggerOrderDeadlineTooFar();
+    error TriggerOrderTipTooHigh();
 error TriggerPriceUnavailable();
 error NativePayoutFailed();
     error NotOwner();
     error BpsTooHigh();
+
+    /// @dev [AUDIT S12-06] Upper bound on how far ahead a trigger order may be
+    ///      armed. An order that never expires is indistinguishable from a
+    ///      standing force-close authorisation; one month is long enough for any
+    ///      real stop-loss/limit and short enough to rotate.
+    uint256 public constant MAX_TRIGGER_DEADLINE = 30 days;
+    /// @dev [AUDIT S12-06] Cap on the trader-signed executor tip (10%). With the
+    ///      field widened to `uint16` this bound is now reachable; before it was
+    ///      dead code (a `uint8` can never exceed 255).
+    uint256 public constant MAX_EXECUTOR_TIP_BPS = 1000;
+
+    /// @dev [AUDIT S12-06] Validate the economic fields of a signed trigger order.
+    ///      Shared by `armTriggerOrder` (fail fast, before storing) and
+    ///      `executeTriggerOrder` (defence in depth: never act on a stored order
+    ///      that does not satisfy the bounds, even if the storage was written by an
+    ///      older build).
+    function _validateTriggerOrder(TriggerOrder memory order) internal view {
+        if (order.triggerPrice18 == 0) revert TriggerOrderZeroTriggerPrice();
+        if (order.minAmountOut == 0) revert TriggerOrderZeroMinAmountOut();
+        if (order.executorTipBps > MAX_EXECUTOR_TIP_BPS) revert TriggerOrderTipTooHigh();
+        if (order.closeDeadline > block.timestamp + MAX_TRIGGER_DEADLINE) revert TriggerOrderDeadlineTooFar();
+    }
 
     event TriggerPriceFeedSet(address indexed feed);
     event TriggerOrderArmed(
@@ -350,7 +391,8 @@ error NativePayoutFailed();
                 order.minAmountOut,
                 order.closeDeadline,
                 order.nonce,
-                order.executorTipBps
+                order.executorTipBps,
+                order.positionEpoch
             )
         );
     }
@@ -361,6 +403,8 @@ error NativePayoutFailed();
     function armTriggerOrder(PoolKey calldata key, TriggerOrder calldata order, bytes calldata signature) external {
         if (PoolId.unwrap(key.toId()) != order.poolId) revert TriggerOrderPoolMismatch();
         if (block.timestamp > order.closeDeadline) revert TriggerOrderExpired();
+        // [AUDIT S12-06] Reject an unusable/unsafe order before storing it.
+        _validateTriggerOrder(order);
 
         bytes32 digest = keccak256(abi.encodePacked("\x19\x01", DOMAIN_SEPARATOR, hashTriggerOrder(order)));
         if (!_isValidSignature(msg.sender, digest, signature)) revert InvalidTriggerOrderSignature();
@@ -389,6 +433,11 @@ error NativePayoutFailed();
         // must not zero the fields we still emit and enforce afterwards.
         TriggerOrder memory order = armedTriggerOrders[trader][poolId];
         if (order.closeDeadline == 0) revert NoArmedTriggerOrder();
+        // [AUDIT S12-06] Defence in depth: the same bounds enforced at arm time.
+        _validateTriggerOrder(order);
+        // [AUDIT S10-H02] Bind execution to the position epoch the trader signed.
+        uint256 currentEpoch = IHookPositionEpoch(hook).positionEpoch(poolId, trader);
+        if (order.positionEpoch != currentEpoch) revert TriggerOrderEpochMismatch();
         if (block.timestamp > order.closeDeadline) revert TriggerOrderExpired();
 
         bytes32 executionId = keccak256(abi.encode(trader, order.poolId, order.nonce));
@@ -606,20 +655,19 @@ error NativePayoutFailed();
     ///      padded-v normalization), and (b) supports ERC-1271 contract wallets
     ///      through SignatureChecker. `expectedSigner` is always known at the
     ///      call sites (msg.sender for trigger orders, order.swapper for ERC-7683).
-    function _isValidSignature(address expectedSigner, bytes32 digest, bytes calldata signature)
+    function _isValidSignature(address expectedSigner, bytes32 digest, bytes memory signature)
         internal
         view
         returns (bool)
     {
         if (expectedSigner == address(0)) return false;
-        // Smart contract wallet: delegate to its ERC-1271 validator.
-        if (expectedSigner.code.length > 0) {
-            return SignatureChecker.isValidSignatureNow(expectedSigner, digest, signature);
-        }
-        // EOA: strict ECDSA recovery (low-s canonical form enforced by OZ's
-        // tryRecover, which returns address(0) on any malformed/malleable input).
+        // [AUDIT S12-14] Try canonical ECDSA recovery first so EIP-7702-delegated
+        // EOAs (`code.length > 0`) still validate with their EOA key, then fall
+        // back to ERC-1271 for contract wallets.
         (address recovered, ECDSA.RecoverError err,) = ECDSA.tryRecover(digest, signature);
-        return err == ECDSA.RecoverError.NoError && recovered == expectedSigner;
+        if (err == ECDSA.RecoverError.NoError && recovered == expectedSigner) return true;
+        return expectedSigner.code.length > 0
+            && SignatureChecker.isValidERC1271SignatureNow(expectedSigner, digest, signature);
     }
 
     /**
@@ -716,10 +764,15 @@ error NativePayoutFailed();
 
     // ─── Atomic margin ───────────────────────────────────────────────────────
 
-    function atomicMarginTrade(AtomicMarginParams calldata params) external returns (uint256 profit) {
+    function atomicMarginTrade(AtomicMarginParams calldata params) external returns (uint256 /*profit*/) {
         if (msg.sender != owner() && !router.executorWhitelist(msg.sender)) revert NotOwner();
-        bytes memory result = manager.unlock(abi.encode(CallType.ATOMIC_MARGIN, params, msg.sender));
-        profit = abi.decode(result, (uint256));
+        // [S10-H01] Enforce C-01 hook/pool binding before any unlock.
+        address trusted = router.trustedHook();
+        if (trusted == address(0) || address(params.key.hooks) != trusted) revert HookMismatch();
+        if (address(params.standardPoolKey.hooks) != address(0)) revert HookMismatch();
+        // Second leg swaps on the hook pool require hook-authorized hookData; this path
+        // is intentionally disabled until a safe hookData/authorization flow is implemented.
+        revert UnsupportedFeature();
     }
 
     // ─── PoolManager unlock callback (this contract only) ────────────────────
@@ -861,7 +914,7 @@ error NativePayoutFailed();
         if (block.timestamp > params.deadline) revert DeadlineExpired();
         if (usedJitSolverNonce[params.solver][params.nonce]) revert JITNonceUsed();
         bytes32 digest = keccak256(abi.encodePacked("\x19\x01", DOMAIN_SEPARATOR, hashJITSpotConsent(params)));
-        if (!SignatureChecker.isValidSignatureNow(params.solver, digest, solverSignature)) {
+        if (!_isValidSignature(params.solver, digest, solverSignature)) {
             revert InvalidJITSolverSignature();
         }
         usedJitSolverNonce[params.solver][params.nonce] = true;

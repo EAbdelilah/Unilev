@@ -43,8 +43,12 @@ contract TwapFeedForkTest is Test {
         rpcAvailable = true;
         vm.createSelectFork(rpcUrl);
 
-        ethFeed = new EthTwapFeed(POOL, WINDOW, USDC, WETH);
-        usdcFeed = new UsdcTwapFeed(POOL, ETH_USD, WINDOW, USDC, WETH, 24 hours);
+        // [AUDIT S12-04/05] Unichain has neither a FRESH Chainlink ETH/USD feed
+        // (the very staleness this adapter exists to bypass) nor an L2 uptime
+        // feed, so both guards are explicitly disabled here; `setAnswerBounds`
+        // remains the hard band on this chain.
+        ethFeed = new EthTwapFeed(POOL, WINDOW, USDC, WETH, address(0), address(0));
+        usdcFeed = new UsdcTwapFeed(POOL, ETH_USD, WINDOW, USDC, WETH, 24 hours, address(0), address(0));
     }
 
     // ─── Plumbing ─────────────────────────────────────────────────────────────
@@ -64,18 +68,18 @@ contract TwapFeedForkTest is Test {
     ///      this guards against an unrelated pool, not against ordering.
     function test_RejectsNonUsdcWethPool() public {
         vm.expectRevert(EthTwapFeed.BadPool.selector);
-        new EthTwapFeed(POOL, WINDOW, address(0xdEaD), WETH); // usdc_ not a pool token
+        new EthTwapFeed(POOL, WINDOW, address(0xdEaD), WETH, address(0), address(0)); // usdc_ not a pool token
 
         vm.expectRevert(UsdcTwapFeed.BadPool.selector);
-        new UsdcTwapFeed(POOL, ETH_USD, WINDOW, USDC, address(0xdEaD), 24 hours); // weth_ not a pool token
+        new UsdcTwapFeed(POOL, ETH_USD, WINDOW, USDC, address(0xdEaD), 24 hours, address(0), address(0)); // weth_ not a pool token
     }
 
     function test_RejectsZeroWindowAndZeroPool() public {
         vm.expectRevert(EthTwapFeed.BadPool.selector);
-        new EthTwapFeed(POOL, 0, USDC, WETH);
+        new EthTwapFeed(POOL, 0, USDC, WETH, address(0), address(0));
 
         vm.expectRevert(EthTwapFeed.BadPool.selector);
-        new EthTwapFeed(address(0), WINDOW, USDC, WETH);
+        new EthTwapFeed(address(0), WINDOW, USDC, WETH, address(0), address(0));
     }
 
     function test_GetRoundDataUnsupported() public {
@@ -133,16 +137,20 @@ contract TwapFeedForkTest is Test {
         assertApproxEqRel(usdcFeed.usdcPerUsd18() * leg / 1e18, uint256(ethUsd), 1e15, "legs reconstruct Chainlink");
     }
 
-    /// @dev `updatedAt` must be `block.timestamp`; stamping it with the newest
-    ///      observation would report the age of the last swap instead of the age
-    ///      of the answer and spuriously trip PriceFeed's 1h staleness check.
-    function test_LatestRoundDataIsFreshByConstruction() public {
+    /// @dev [AUDIT S12-04] `updatedAt` must be the timestamp of the newest pool
+    ///      observation the TWAP leans on -- never `block.timestamp`. Fabricating
+    ///      freshness was the finding: it made PriceFeed's 1h staleness bound
+    ///      unable to fire on a pool that had not traded for hours.
+    function test_LatestRoundDataTimestampsAreHonest() public {
         if (!rpcAvailable) { vm.skip(true); return; }
 
         (uint80 roundId,,, uint256 updatedAt, uint80 answeredInRound) = ethFeed.latestRoundData();
-        assertEq(updatedAt, block.timestamp, "updatedAt == block.timestamp");
         assertEq(answeredInRound, roundId, "round complete");
         assertGt(roundId, 0, "roundId set");
+        assertGt(updatedAt, 0, "updatedAt is a real observation timestamp");
+        assertLe(updatedAt, block.timestamp, "updatedAt cannot be in the future");
+        // Must match the pool's own newest observation, not the block clock.
+        assertEq(updatedAt, V3TwapMath.lastObservationTimestamp(POOL), "updatedAt == newest pool observation");
     }
 
     /// @dev `observe` exposes `secondsPerLiquidityCumulativeX128s` as its second

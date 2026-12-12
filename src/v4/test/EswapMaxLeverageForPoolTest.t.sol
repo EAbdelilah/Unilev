@@ -167,6 +167,31 @@ contract EswapMaxLeverageForPoolTest is BaseV4Test {
         assertEq(hook.maxLeverageByPool(key.toId()), 12);
     }
 
+    /// @dev [AUDIT S12-09] At 20x leverage (105% maintenance threshold), an open
+    ///      whose execution cost + fee leaves the position below 105% in its
+    ///      opening block must revert `PositionOpensLiquidatable`.
+    function test_Open20x_BelowMaintenance_Reverts() public {
+        EswapMarginHookLogic(payable(address(hook))).setMaxLeverageForPool(key.toId(), 20);
+        priceFeed.setPrice(address(token0), 1e18);
+        priceFeed.setPrice(address(token1), 1e18);
+
+        bytes memory data = abi.encode(true, uint8(20), address(this));
+        uint256 notional = 200 ether; // margin 10, borrow 190 => maintenance requires >= 199.5 USD collateral
+        vm.prank(address(manager));
+        hook.beforeSwap(address(router), key, IPoolManager.SwapParams(true, -10 ether, 0), data);
+
+        // 198 ether output -> after 0.1% fee collateral is 197.802 USD < 199.5 USD maintenance.
+        vm.prank(address(manager));
+        vm.expectRevert(abi.encodeWithSignature("PositionOpensLiquidatable()"));
+        hook.afterSwap(
+            address(this),
+            key,
+            IPoolManager.SwapParams(true, -int256(notional), 0),
+            BalanceDeltaLibrary.toBalanceDelta(-int128(int256(notional)), int128(198 ether)),
+            data
+        );
+    }
+
     function _readPosition()
         internal
         view

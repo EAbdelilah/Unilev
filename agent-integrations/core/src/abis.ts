@@ -248,7 +248,7 @@ export const TRIGGER_ORDER_COMPONENTS = [
     { name: "minAmountOut", type: "uint256" },
     { name: "closeDeadline", type: "uint256" },
     { name: "nonce", type: "uint256" },
-    { name: "executorTipBps", type: "uint8" },
+    { name: "executorTipBps", type: "uint16" },
 ] as const;
 
 export const ROUTER_EXT_ABI = [
@@ -303,7 +303,7 @@ export const ROUTER_EXT_ABI = [
             { name: "minAmountOut", type: "uint256" },
             { name: "closeDeadline", type: "uint256" },
             { name: "nonce", type: "uint256" },
-            { name: "executorTipBps", type: "uint8" },
+            { name: "executorTipBps", type: "uint16" },
         ],
     },
     {

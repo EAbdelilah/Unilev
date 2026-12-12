@@ -349,4 +349,28 @@ contract EswapSettlementTest is BaseV4Test {
         vm.expectRevert(EswapMarginHook.BpsTooHigh.selector);
         hook.setInsuranceCoverageBps(10_001);
     }
+
+    /// @dev [AUDIT S12-12] `fill` rejects `recipient == address(this)` and
+    ///      out-of-range leverage before any token pull or approval math runs.
+    function test_Fill_RejectsSelfRecipientAndBadLeverage() public {
+        vm.prank(filler);
+        vm.expectRevert(EswapSettlement.ZeroAddress.selector);
+        settlement.fill(keccak256("self-recipient"), _originDataFor(10 ether, 0, address(settlement)), "");
+
+        bytes memory badLev0 = abi.encode(
+            key, standardPoolKey, true, int256(10 ether), uint8(0), address(0),
+            abi.encode(true, uint8(0), trader), uint256(0)
+        );
+        vm.prank(filler);
+        vm.expectRevert(EswapSettlement.InvalidLeverage.selector);
+        settlement.fill(keccak256("bad-lev-0"), badLev0, "");
+
+        bytes memory badLev21 = abi.encode(
+            key, standardPoolKey, true, int256(10 ether), uint8(21), address(0),
+            abi.encode(true, uint8(21), trader), uint256(0)
+        );
+        vm.prank(filler);
+        vm.expectRevert(EswapSettlement.InvalidLeverage.selector);
+        settlement.fill(keccak256("bad-lev-21"), badLev21, "");
+    }
 }

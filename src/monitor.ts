@@ -470,21 +470,30 @@ export function roundTripFloorBps(): number {
 const UNWIND_NOTIONAL_TOLERANCE_BPS = 100
 
 /**
- * Build the unwind leg of a plan from a real independent venue quote.
+ * Snapshot an independent venue's reverse quote for a planned trade.
  *
- * `minVenueOut` is the executor's repayment floor and is denominated in the
- * FLASH ASSET (USDC, 6dp). This function therefore refuses any snapshot that is
- * not the reverse leg, not in flash-asset units, or not sized against the
- * collateral the open actually produces.
+ * [AUDIT S12-08] This is now DIAGNOSTIC ONLY. The executor used to take the
+ * resulting `venueQuoteOut` as a `minVenueOut` floor on an external
+ * `tokenOut -> flashAsset` unwind leg, but that leg never existed: `closePosition`
+ * already settles the trader in the position's debt currency (== the flash asset
+ * for the adapter's always-LONG open), so there was no recovered collateral left
+ * to swap. The contract now rejects a non-zero `minVenueOut` (`VenueLegRemoved`),
+ * and `buildPlan` always emits `0n`. The snapshot is still validated and returned
+ * so a harness can compare the external venue's price against the hook's own
+ * round-trip economics, but it no longer sizes anything on-chain.
  *
- * The previous version ignored both its `quote` and `market` arguments and
- * returned `venue.best.amountOut` unconditionally, which silently accepted a
- * FORWARD (ETH-denominated, 18dp) snapshot as a USDC floor — a floor roughly
+ * The validation is retained unchanged (and is still load-bearing for that
+ * diagnostic use): it refuses any snapshot that is not the reverse leg, not in
+ * flash-asset units, or not sized against the collateral the open actually
+ * produces. The previous version ignored both its `quote` and `market` arguments
+ * and returned `venue.best.amountOut` unconditionally, which silently accepted a
+ * FORWARD (ETH-denominated, 18dp) snapshot as a USDC figure — a floor roughly
  * 1e12x too large, which can never bind and looks like protection while
- * enforcing nothing. Silently disabling the only repayment floor is worse than
- * failing loudly, so every mismatch is an error here.
+ * enforcing nothing. Silently accepting a mismatched snapshot is worse than
+ * failing loudly, so every mismatch is still an error here.
  *
- * @returns the venue's unwind output and its name
+ * @returns the venue's output (in flash-asset units), its name, and the
+ *          collateral the snapshot was quoted for
  */
 export function planFromVenue(
   quote: Quote,
@@ -493,13 +502,13 @@ export function planFromVenue(
 ): { venueQuoteOut: bigint; venueName: string; collateralIn: bigint } {
   if (venue.side !== 'reverse') {
     throw new Error(
-      `refusing to build a plan from a ${venue.side} snapshot: minVenueOut needs the unwind leg`,
+      `refusing to snapshot a ${venue.side} quote: the diagnostic needs the unwind leg`,
     )
   }
   if (venue.outputToken.toLowerCase() !== market.tokenIn.toLowerCase()) {
     throw new Error(
-      `refusing to build a plan: unwind is priced in ${venue.outputToken} but ` +
-        `minVenueOut must be in the flash asset ${market.tokenIn}`,
+      `refusing to snapshot a plan: unwind is priced in ${venue.outputToken} but ` +
+        `the comparison must be in the flash asset ${market.tokenIn}`,
     )
   }
   // The unwind is sized on the collateral the open produces. If the snapshot was

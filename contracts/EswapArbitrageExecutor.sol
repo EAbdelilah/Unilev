@@ -221,9 +221,14 @@ contract EswapArbitrageExecutor is IFlashLoanSimpleReceiver, IBalancerFlashLoanR
     /// @param hook            `EswapMarginHook` address.
     /// @param hookPoolKey     Hook-enabled accounting pool key.
     /// @param solver          Solver that funded the borrow leg.
-    /// @param venue           Whitelisted external venue for the unwind leg.
-    /// @param venueData       Opaque calldata forwarded to `venue`.
-    /// @param minVenueOut     Slippage floor on the venue's unwind output.
+    /// @param venue           DEPRECATED [AUDIT S12-08]: kept for ABI compatibility;
+    ///                        still must be a whitelisted non-zero address but is no
+    ///                        longer called (the close already returns the flash
+    ///                        asset, so there is nothing left to unwind).
+    /// @param venueData       DEPRECATED [AUDIT S12-08]: unused, kept for the ABI.
+    /// @param minVenueOut     DEPRECATED [AUDIT S12-08]: MUST be 0. A non-zero value
+    ///                        is rejected with `VenueLegRemoved` instead of being
+    ///                        silently ignored.
     /// @param minProfit       Net residual, in `flashAsset` units, required to keep the trade.
     /// @param deadline        Unix timestamp after which the plan is rejected.
     struct ArbPlan {
@@ -265,6 +270,11 @@ contract EswapArbitrageExecutor is IFlashLoanSimpleReceiver, IBalancerFlashLoanR
     error InvariantDrift();
     error ProfitBelowFloor();
     error VenueOutputBelowFloor();
+    /// @dev [AUDIT S12-08] The executor has no external venue leg: the close
+    ///      already returns the flash asset, so a `tokenOut -> flashAsset` swap
+    ///      cannot exist. A plan that asks for one is rejected rather than having
+    ///      its floor silently ignored.
+    error VenueLegRemoved();
 
     // ─── Events ────────────────────────────────────────────────────────────
 
@@ -532,7 +542,6 @@ contract EswapArbitrageExecutor is IFlashLoanSimpleReceiver, IBalancerFlashLoanR
         // Both providers transfer the loan BEFORE calling back, so the balance here
         // already includes `amount`. Remove it to get the true pre-trade inventory.
         uint256 assetBaseline = IERC20(asset).balanceOf(address(this)) - amount;
-        uint256 collatBaseline = _balanceOf(plan.tokenOut);
 
         // ── Leg 1: open the leveraged position (margin comes from the flash loan)
         uint256 opened = adapter.exactInputSingleWithLeverage(
@@ -545,36 +554,35 @@ contract EswapArbitrageExecutor is IFlashLoanSimpleReceiver, IBalancerFlashLoanR
             address(this)
         );
 
+        // Balance immediately after the open: the margin leg is fully deployed, so
+        // whatever the close adds on top of this is the close's payout.
+        uint256 assetAfterOpen = IERC20(asset).balanceOf(address(this));
+
         // ── Leg 2: close it in the SAME transaction. `msg.sender == trader` holds
         //         because this contract opened as itself.
         router.closePosition(plan.hook, plan.hookPoolKey, address(this), plan.solver, plan.minCloseOut);
 
-        // ── Leg 3: unwind the recovered collateral back into the flash asset
+        // ── Leg 3: [AUDIT S12-08] there is no venue leg.
         //
-        // The venue PULLS its input: ERC-20s are approved, and native collateral
-        // is sent by the venue itself inside `swap`. The executor deliberately
-        // does NOT pre-fund native here. It used to push ETH to the venue and
-        // then let the venue pull the same amount again, so the venue received
-        // double the collateral and stranded the surplus — invisible in the round
-        // trip's P&L (the extra sat in the venue) but wrong, and it would have
-        // become a real accounting loss the moment the venue's balance was swept
-        // or rescued.
-        uint256 venueOut;
-        uint256 collateralInHand = _balanceOf(plan.tokenOut) - collatBaseline;
-        if (collateralInHand > 0) {
-            if (plan.tokenOut != address(0)) {
-                IERC20(plan.tokenOut).forceApprove(plan.venue, collateralInHand);
-            }
-            // Native collateral is forwarded as msg.value; the venue must accept
-            // it rather than pulling ETH back from this contract.
-            uint256 nativeValue = plan.tokenOut == address(0) ? collateralInHand : 0;
-            venueOut = IExternalVenue(plan.venue).swap{value: nativeValue}(
-                plan.tokenOut, plan.flashAsset, collateralInHand, plan.minVenueOut, plan.venueData
-            );
-            if (venueOut < plan.minVenueOut) revert VenueOutputBelowFloor();
-            // Approval hygiene: never leave a live allowance behind.
-            if (plan.tokenOut != address(0)) IERC20(plan.tokenOut).forceApprove(plan.venue, 0);
-        }
+        // `closePosition` settles the trader in the position's DEBT currency. The
+        // adapter always opens LONG (`hookData = abi.encode(true, ...)`), so the
+        // debt currency is the margin currency, i.e. `plan.flashAsset`. The old
+        // code measured the payout as `_balanceOf(plan.tokenOut) - collatBaseline`,
+        // i.e. in the COLLATERAL currency, which the close never pays: that delta
+        // was always 0, so the venue swap was skipped, `venueOut` was 0,
+        // `minVenueOut` was never enforced and `_lastClosed` always reported 0
+        // (the "three-leg arb" was really a two-leg round trip).
+        //
+        // The hook has ALREADY converted the collateral back into the flash asset
+        // inside the close, so there is no recovered collateral left to swap: a
+        // second `tokenOut -> flashAsset` leg cannot exist. Measuring the payout in
+        // `flashAsset` (exactly like `canaryExecute`) is the honest accounting.
+        // `venue`/`venueData`/`minVenueOut` stay in the plan for ABI compatibility,
+        // but `_validate` rejects a non-zero `minVenueOut` (`VenueLegRemoved`)
+        // instead of silently ignoring a floor that can never apply.
+        uint256 assetAfterClose = IERC20(asset).balanceOf(address(this));
+        uint256 closed = assetAfterClose > assetAfterOpen ? assetAfterClose - assetAfterOpen : 0;
+        uint256 venueOut = 0;
 
         // ── Invariant: the position must be flat and the aggregates restored.
         _assertFlat(plan.hook, plan.hookPoolKey);
@@ -582,7 +590,7 @@ contract EswapArbitrageExecutor is IFlashLoanSimpleReceiver, IBalancerFlashLoanR
 
         // ── Repay principal + premium, then settle the residual.
         uint256 owed = amount + premium;
-        uint256 held = IERC20(asset).balanceOf(address(this));
+        uint256 held = assetAfterClose;
         // The trade only has to cover the debt on top of the inventory it started
         // with; anything beyond that is genuine profit.
         uint256 required = assetBaseline + owed;
@@ -591,7 +599,7 @@ contract EswapArbitrageExecutor is IFlashLoanSimpleReceiver, IBalancerFlashLoanR
 
         _lastPnl = residual;
         _lastOpened = opened;
-        _lastClosed = collateralInHand;
+        _lastClosed = closed;
         _lastVenueOut = venueOut;
 
         if (_enforceProfit) {
@@ -612,7 +620,7 @@ contract EswapArbitrageExecutor is IFlashLoanSimpleReceiver, IBalancerFlashLoanR
             plan.leverage,
             premium,
             opened,
-            collateralInHand,
+            closed,
             venueOut,
             residual,
             _enforceProfit
@@ -852,12 +860,16 @@ contract EswapArbitrageExecutor is IFlashLoanSimpleReceiver, IBalancerFlashLoanR
     uint256 private _lastVenueOut;
 
     function _validate(ArbPlan calldata plan) internal view {
-// `tokenOut == address(0)` is the native-currency sentinel (a LONG on ETH/USDC
-    // settles in ETH), so only `flashAsset` — always a real ERC-20 because it is
-    // borrowed and repaid — is rejected for being zero.
-    if (plan.flashAsset == address(0)) revert ZeroAddress();
-    if (plan.flashAsset == plan.tokenOut) revert ZeroAddress();
+        // `tokenOut == address(0)` is the native-currency sentinel (a LONG on
+        // ETH/USDC settles in ETH), so only `flashAsset` -- always a real ERC-20
+        // because it is borrowed and repaid -- is rejected for being zero.
+        if (plan.flashAsset == address(0)) revert ZeroAddress();
+        if (plan.flashAsset == plan.tokenOut) revert ZeroAddress();
         if (plan.hook == address(0) || plan.solver == address(0) || plan.venue == address(0)) revert ZeroAddress();
+        // [AUDIT S12-08] No venue leg exists (see `_arbLoop`): reject a plan that
+        // asks for a venue floor instead of silently ignoring it. `venue` stays
+        // required/whitelisted only so the ABI and whitelist are unchanged.
+        if (plan.minVenueOut != 0) revert VenueLegRemoved();
         if (plan.flashAmount == 0 || plan.marginIn == 0) revert ZeroAmount();
         if (plan.deadline < block.timestamp) revert DeadlineExpired();
         if (plan.leverage == 0 || plan.leverage > maxLeverage) revert LeverageOutOfRange();

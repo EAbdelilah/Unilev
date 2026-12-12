@@ -122,7 +122,8 @@ contract EswapTriggerOrderTest is BaseV4Test {
             minAmountOut: minAmountOut,
             closeDeadline: deadline,
             nonce: nonce,
-            executorTipBps: 100
+            executorTipBps: 100,
+            positionEpoch: hook.positionEpoch(key.toId(), trader)
         });
     }
 
@@ -151,17 +152,17 @@ contract EswapTriggerOrderTest is BaseV4Test {
     /// @dev Returns the armed order's expiry (0 = no armed order). The public
     ///      mapping getter destructures the struct to a 7-tuple.
     function _armedDeadline() internal view returns (uint256 d) {
-        (,,,, d,,) = ext.armedTriggerOrders(trader, PoolId.unwrap(key.toId()));
+        (,,,, d,,,) = ext.armedTriggerOrders(trader, PoolId.unwrap(key.toId()));
     }
 
     // ─── Arming ───────────────────────────────────────────────────────────────
 
     function test_TriggerOrder_Arm_StoresSignedOrder() public {
         _open();
-        EswapRouterExt.TriggerOrder memory order = _order(1, 1.4e18, true, 0, block.timestamp + 1 days);
+        EswapRouterExt.TriggerOrder memory order = _order(1, 1.4e18, true, 1, block.timestamp + 1 days);
         _arm(order);
 
-        (bytes32 poolId, uint256 trigger, bool above,,, uint256 nonce,) = ext.armedTriggerOrders(
+        (bytes32 poolId, uint256 trigger, bool above,,, uint256 nonce,,) = ext.armedTriggerOrders(
             trader, PoolId.unwrap(key.toId())
         );
         assertEq(poolId, PoolId.unwrap(key.toId()));
@@ -172,7 +173,7 @@ contract EswapTriggerOrderTest is BaseV4Test {
 
     function test_TriggerOrder_Arm_OnlyTraderSignature() public {
         _open();
-        EswapRouterExt.TriggerOrder memory order = _order(2, 1.4e18, true, 0, block.timestamp + 1 days);
+        EswapRouterExt.TriggerOrder memory order = _order(2, 1.4e18, true, 1, block.timestamp + 1 days);
         bytes memory sig = _sign(order, TRADER_PK);
         vm.prank(makeAddr("stranger"));
         vm.expectRevert(EswapRouterExt.InvalidTriggerOrderSignature.selector);
@@ -181,7 +182,7 @@ contract EswapTriggerOrderTest is BaseV4Test {
 
     function test_TriggerOrder_Arm_InvalidSignatureReverts() public {
         _open();
-        EswapRouterExt.TriggerOrder memory order = _order(3, 1.4e18, true, 0, block.timestamp + 1 days);
+        EswapRouterExt.TriggerOrder memory order = _order(3, 1.4e18, true, 1, block.timestamp + 1 days);
         bytes memory sig = _sign(order, 0xBADD);
         vm.prank(trader);
         vm.expectRevert(EswapRouterExt.InvalidTriggerOrderSignature.selector);
@@ -190,7 +191,7 @@ contract EswapTriggerOrderTest is BaseV4Test {
 
     function test_TriggerOrder_Arm_PoolMismatchReverts() public {
         _open();
-        EswapRouterExt.TriggerOrder memory order = _order(4, 1.4e18, true, 0, block.timestamp + 1 days);
+        EswapRouterExt.TriggerOrder memory order = _order(4, 1.4e18, true, 1, block.timestamp + 1 days);
         order.poolId = keccak256("wrong-pool");
         bytes memory sig = _sign(order, TRADER_PK);
         vm.prank(trader);
@@ -200,7 +201,7 @@ contract EswapTriggerOrderTest is BaseV4Test {
 
     function test_TriggerOrder_Arm_ExpiredReverts() public {
         _open();
-        EswapRouterExt.TriggerOrder memory order = _order(5, 1.4e18, true, 0, block.timestamp - 1);
+        EswapRouterExt.TriggerOrder memory order = _order(5, 1.4e18, true, 1, block.timestamp - 1);
         bytes memory sig = _sign(order, TRADER_PK);
         vm.prank(trader);
         vm.expectRevert(EswapRouterExt.TriggerOrderExpired.selector);
@@ -216,7 +217,7 @@ contract EswapTriggerOrderTest is BaseV4Test {
         // market = p0 / p1 = 1.4. Trigger at 1.4 (>=) fires; 2x position's
         // liquidation boundary is ~1.647, so it stays healthy.
         _setMarket(1.4e18, 1e18);
-        EswapRouterExt.TriggerOrder memory order = _order(10, 1.4e18, true, 0, block.timestamp + 1 days);
+        EswapRouterExt.TriggerOrder memory order = _order(10, 1.4e18, true, 1, block.timestamp + 1 days);
         _arm(order);
 
         uint256 solverBefore = token0.balanceOf(address(settlement));
@@ -235,7 +236,7 @@ contract EswapTriggerOrderTest is BaseV4Test {
         // Default market = 1.0; trigger at 0.8 going below -> not initially the
         // case, but p1 rising to 1.4 pushes market to ~0.714 < 0.8.
         _setMarket(1e18, 1.4e18);
-        EswapRouterExt.TriggerOrder memory order = _order(11, 0.8e18, false, 0, block.timestamp + 1 days);
+        EswapRouterExt.TriggerOrder memory order = _order(11, 0.8e18, false, 1, block.timestamp + 1 days);
         _arm(order);
 
         vm.prank(keeper);
@@ -246,7 +247,7 @@ contract EswapTriggerOrderTest is BaseV4Test {
     function test_TriggerOrder_NotHit_RevertsAndStaysArmed() public {
         _open();
         _setMarket(1e18, 1e18); // market = 1.0
-        EswapRouterExt.TriggerOrder memory order = _order(12, 2e18, true, 0, block.timestamp + 1 days);
+        EswapRouterExt.TriggerOrder memory order = _order(12, 2e18, true, 1, block.timestamp + 1 days);
         _arm(order);
 
         vm.prank(keeper);
@@ -266,7 +267,7 @@ contract EswapTriggerOrderTest is BaseV4Test {
 
     function test_TriggerOrder_NoPosition_Reverts() public {
         _setMarket(1.4e18, 1e18);
-        EswapRouterExt.TriggerOrder memory order = _order(13, 1.4e18, true, 0, block.timestamp + 1 days);
+        EswapRouterExt.TriggerOrder memory order = _order(13, 1.4e18, true, 1, block.timestamp + 1 days);
         _arm(order); // arming does not require an open position
 
         vm.prank(keeper);
@@ -277,7 +278,7 @@ contract EswapTriggerOrderTest is BaseV4Test {
     function test_TriggerOrder_Expired_Reverts() public {
         _open();
         _setMarket(1.4e18, 1e18);
-        EswapRouterExt.TriggerOrder memory order = _order(14, 1.4e18, true, 0, block.timestamp + 1 hours);
+        EswapRouterExt.TriggerOrder memory order = _order(14, 1.4e18, true, 1, block.timestamp + 1 hours);
         _arm(order);
 
         vm.warp(block.timestamp + 2 hours);
@@ -289,7 +290,7 @@ contract EswapTriggerOrderTest is BaseV4Test {
     function test_TriggerOrder_Replay_Reverts() public {
         _open();
         _setMarket(1.4e18, 1e18);
-        EswapRouterExt.TriggerOrder memory order = _order(15, 1.4e18, true, 0, block.timestamp + 1 days);
+        EswapRouterExt.TriggerOrder memory order = _order(15, 1.4e18, true, 1, block.timestamp + 1 days);
         _arm(order);
 
         vm.prank(keeper);
@@ -305,7 +306,7 @@ contract EswapTriggerOrderTest is BaseV4Test {
     function test_TriggerOrder_PriceFeedNotSet_Reverts() public {
         _open();
         _setMarket(1.4e18, 1e18);
-        EswapRouterExt.TriggerOrder memory order = _order(16, 1.4e18, true, 0, block.timestamp + 1 days);
+        EswapRouterExt.TriggerOrder memory order = _order(16, 1.4e18, true, 1, block.timestamp + 1 days);
         _arm(order);
 
         ext.setTriggerPriceFeed(IPriceFeedForTrigger(address(0)));
@@ -328,7 +329,7 @@ contract EswapTriggerOrderTest is BaseV4Test {
         _setMarket(2e18, 1e18);
         assertTrue(hook.isPositionLiquidatable(key, trader), "position must be liquidatable");
 
-        EswapRouterExt.TriggerOrder memory order = _order(17, 1.5e18, true, 0, block.timestamp + 1 days);
+        EswapRouterExt.TriggerOrder memory order = _order(17, 1.5e18, true, 1, block.timestamp + 1 days);
         _arm(order);
 
         uint256 solverBefore = token0.balanceOf(address(settlement));
@@ -350,7 +351,7 @@ contract EswapTriggerOrderTest is BaseV4Test {
 
         // Trigger at 3.0 (market 2.0 < 3.0): not hit, though the position is
         // liquidatable. Must not close.
-        EswapRouterExt.TriggerOrder memory order = _order(21, 3e18, true, 0, block.timestamp + 1 days);
+        EswapRouterExt.TriggerOrder memory order = _order(21, 3e18, true, 1, block.timestamp + 1 days);
         _arm(order);
 
         vm.prank(keeper);
@@ -364,7 +365,7 @@ contract EswapTriggerOrderTest is BaseV4Test {
 
     function test_TriggerOrder_Cancel_ByTrader() public {
         _open();
-        EswapRouterExt.TriggerOrder memory order = _order(18, 1.4e18, true, 0, block.timestamp + 1 days);
+        EswapRouterExt.TriggerOrder memory order = _order(18, 1.4e18, true, 1, block.timestamp + 1 days);
         _arm(order);
 
         vm.prank(trader);
@@ -378,7 +379,7 @@ contract EswapTriggerOrderTest is BaseV4Test {
 
     function test_TriggerOrder_Cancel_UnauthorizedReverts() public {
         _open();
-        EswapRouterExt.TriggerOrder memory order = _order(19, 1.4e18, true, 0, block.timestamp + 1 days);
+        EswapRouterExt.TriggerOrder memory order = _order(19, 1.4e18, true, 1, block.timestamp + 1 days);
         _arm(order);
 
         vm.prank(makeAddr("stranger"));
@@ -400,5 +401,75 @@ contract EswapTriggerOrderTest is BaseV4Test {
         vm.expectRevert();
         ext.executeTriggerOrder(address(hook), key, trader);
         assertGt(_collateral(), 0, "reverted close leaves the position intact");
+    }
+
+    // ─── [AUDIT S12-06] close-path authorisation hardening ───────────────────
+
+    /// @dev The ext is the only address that may re-enter the trader-only CLOSE
+    ///      path. Anything else — including the owner, the keeper, or the trader
+    ///      themselves — must be rejected, otherwise C-1 stops being a boundary.
+    function test_ExtTriggerClose_OnlyRouterExt() public {
+        _open();
+        // address(this) owns the router; it is still NOT the ext.
+        vm.expectRevert(bytes("EswapRouter: ext only"));
+        router.extTriggerClose(address(hook), key, trader, 1);
+
+        vm.prank(keeper);
+        vm.expectRevert(bytes("EswapRouter: ext only"));
+        router.extTriggerClose(address(hook), key, trader, 1);
+    }
+
+    /// @dev [AUDIT S12-06] `setRouterExt` is one-shot and rejects zero, so a
+    ///      compromised owner key can never repoint the force-close authority at
+    ///      an attacker-controlled contract.
+    function test_SetRouterExt_OneShotAndZeroRejected() public {
+        // Wire is already committed in setUp (to `ext`): a second write must fail.
+        vm.expectRevert(EswapRouter.RouterExtAlreadySet.selector);
+        router.setRouterExt(address(0xBAD));
+
+        // A fresh router accepts the zero-check before any wiring.
+        EswapRouter fresh = new EswapRouter(manager);
+        vm.expectRevert(EswapRouter.RouterExtZero.selector);
+        fresh.setRouterExt(address(0));
+        fresh.setRouterExt(address(ext));
+        assertEq(fresh.routerExt(), address(ext), "first wiring sticks");
+        vm.expectRevert(EswapRouter.RouterExtAlreadySet.selector);
+        fresh.setRouterExt(address(0xBAD));
+    }
+
+    /// @dev [AUDIT S12-06] A signed order must carry a real payout floor: without
+    ///      one the ext could force-close at any execution price.
+    function test_ArmTriggerOrder_RejectsZeroMinAmountOut() public {
+        _open();
+        EswapRouterExt.TriggerOrder memory order = _order(30, 1.4e18, true, 0, block.timestamp + 1 days);
+        vm.prank(trader);
+        vm.expectRevert(EswapRouterExt.TriggerOrderZeroMinAmountOut.selector);
+        ext.armTriggerOrder(key, order, "");
+    }
+
+    function test_ArmTriggerOrder_RejectsZeroTriggerPrice() public {
+        _open();
+        EswapRouterExt.TriggerOrder memory order = _order(31, 0, true, 1, block.timestamp + 1 days);
+        vm.prank(trader);
+        vm.expectRevert(EswapRouterExt.TriggerOrderZeroTriggerPrice.selector);
+        ext.armTriggerOrder(key, order, "");
+    }
+
+    function test_ArmTriggerOrder_RejectsTipTooHigh() public {
+        _open();
+        EswapRouterExt.TriggerOrder memory order = _order(32, 1.4e18, true, 1, block.timestamp + 1 days);
+        order.executorTipBps = 1001;
+        vm.prank(trader);
+        vm.expectRevert(EswapRouterExt.TriggerOrderTipTooHigh.selector);
+        ext.armTriggerOrder(key, order, "");
+    }
+
+    function test_ArmTriggerOrder_RejectsDeadlineTooFar() public {
+        _open();
+        EswapRouterExt.TriggerOrder memory order =
+            _order(33, 1.4e18, true, 1, block.timestamp + ext.MAX_TRIGGER_DEADLINE() + 1);
+        vm.prank(trader);
+        vm.expectRevert(EswapRouterExt.TriggerOrderDeadlineTooFar.selector);
+        ext.armTriggerOrder(key, order, "");
     }
 }

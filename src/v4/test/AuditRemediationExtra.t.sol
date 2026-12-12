@@ -100,6 +100,16 @@ contract AuditRemediationExtra is Test {
         vm.prank(solver);
         vault.pull(solver, 600e6, "after raise");
         assertEq(vault.outstanding(solver), 1_000e6);
+
+        // [AUDIT S12-11] Over-repay must only pull `owed` (1_000e6), never the
+        // excess passed by the caller.
+        token.mint(solver, 500e6); // solver now holds 1_000e6 pulled + 500e6 = 1_500e6
+        vm.startPrank(solver);
+        token.approve(address(vault), type(uint256).max);
+        vault.repay(1_500e6);
+        vm.stopPrank();
+        assertEq(vault.outstanding(solver), 0, "debt cleared");
+        assertEq(token.balanceOf(solver), 500e6, "excess 500e6 stays with the solver");
     }
 
     function test_FlashVault_Pull_SolverAndRouterOnly() public {

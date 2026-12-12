@@ -98,6 +98,12 @@ contract EswapPartialLiquidationTest is BaseV4Test {
         uint256 c0 = _collateral();
         uint256 b0 = _borrowed();
         _makeLiquidatable();
+        // [AUDIT S12-07] Size the mock swap to the 50% SLICE, not the whole
+        // position: `_makeLiquidatable` returns the full-position proceeds
+        // (30 token0 for 28 token1). At 0.5 USD/token1 the 14-token slice is
+        // worth ~7.5 token0, which cannot repay enough debt to heal the
+        // survivor (7 USD collateral vs ~12.7 USD debt).
+        manager.setNextSwapDelta(7.5 ether, -14 ether);
 
         // [AUDIT CRIT-04] The 5000-bps slice would leave the survivor still
         // liquidatable (the 500-bps cover cannot lift a 0.7-ratio position back
@@ -115,6 +121,9 @@ contract EswapPartialLiquidationTest is BaseV4Test {
         uint256 c0 = _collateral();
         uint256 b0 = _borrowed();
         _makeLiquidatable();
+        // [AUDIT S12-07] Proceeds for the 50% slice only (~7.5 token0), so the
+        // survivor stays unhealthy.
+        manager.setNextSwapDelta(7.5 ether, -14 ether);
 
         // No partial slice can restore this position to health ⟹ repeated
         // drip-partials are impossible; the keeper must use full liquidation.
@@ -167,6 +176,8 @@ contract EswapPartialLiquidationTest is BaseV4Test {
     function test_PartialLiquidate_CloseRemainderAfterPartial() public {
         _openShort();
         _makeLiquidatable();
+        // [AUDIT S12-07] Slice-sized proceeds keep the survivor unhealthy.
+        manager.setNextSwapDelta(7.5 ether, -14 ether);
 
         // [AUDIT CRIT-04] A partial that cannot restore the remainder to health
         // is rejected; the trader is never sandbagged though — the standard
@@ -179,5 +190,47 @@ contract EswapPartialLiquidationTest is BaseV4Test {
 
         address trader = _trader();
         assertEq(trader, address(0), "remainder closes through the standard path");
+    }
+
+    /// @dev [AUDIT S12-07] THE success path. The old code repaid a *proportional*
+    ///      share of debt, which preserves C/D and made `!isLiquidatable(survivor)`
+    ///      unsatisfiable for every position that was already liquidatable — the
+    ///      gate above could therefore only ever revert, and partial liquidation
+    ///      was unreachable. S12-07 repays the slice's whole realised proceeds
+    ///      instead: because `(C - S)/(D - S) > C/D` whenever `C > D`, a
+    ///      SOLVENT-but-liquidatable position can be shaved back to health while
+    ///      an insolvent one (C <= D) still reverts and requires full liquidation.
+    ///
+    ///      Setup: 3x short, collateral 28 token1, debt 20 token0.
+    ///      token1 = 0.8 → C = 22.4 USD, D = 20 USD, ratio 1.12 < 1.14 maintenance
+    ///      → liquidatable, but C > D (solvent), which is the case S12-07 fixes.
+    function test_PartialLiquidate_SolventLiquidatable_Succeeds() public {
+        _openShort();
+        uint256 c0 = _collateral();
+        uint256 b0 = _borrowed();
+        assertGt(c0, 0, "collateral book");
+        assertEq(b0, 20 ether, "borrowed book");
+
+        priceFeed.setPrice(address(token1), 0.8e18);
+        priceFeed.setPrice(address(token0), 1e18);
+        token0.mint(address(hook), 50 ether);
+        token1.mint(address(hook), 50 ether);
+        // Sell the 50% slice (14 token1) for 12 token0. That is above the oracle
+        // value of the slice (14 * 0.8 = 11.2) so the F-03 floor passes.
+        manager.setNextSwapDelta(12 ether, -14 ether);
+
+        router.partialLiquidate(address(hook), key, address(this), 0, 5000);
+
+        // The slice's whole net proceeds (minus the 3% liquidation reward) repay
+        // debt: 12 - 0.36 = 11.64, leaving 20 - 11.64 = 8.36.
+        uint256 expectedDebtRepaid = 12 ether - (12 ether * 300) / 10_000;
+        assertEq(_collateral(), c0 / 2, "half the collateral was seized");
+        assertEq(_borrowed(), b0 - expectedDebtRepaid, "slice proceeds repaid as debt, not a proportional share");
+        assertEq(_trader(), address(this), "position survives");
+
+        // The survivor is now healthy: a second partial is rejected by the
+        // `_isLiquidatable` pre-check, so a keeper cannot drip-slice it.
+        vm.expectRevert(abi.encodeWithSignature("PositionNotLiquidatable()"));
+        router.partialLiquidate(address(hook), key, address(this), 0, 5000);
     }
 }

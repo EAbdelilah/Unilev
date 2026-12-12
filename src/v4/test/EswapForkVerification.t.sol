@@ -146,12 +146,14 @@ contract EswapForkVerificationTest is Test {
     bytes32 constant LIVE_POOL_ID = 0x48ccea22cd56a363882769b3f3b8f056a91df05c17cd96c4429b62767ff8ade3;
 
     address swapper = address(0xAAAA);
-    address solver = address(0xBBBB);
+    uint256 internal solverPk = 0xB0B;
+    address solver;
 
     function setUp() public {
         string memory rpc = vm.envOr("BASE_RPC_URL", string("https://mainnet.base.org"));
         vm.createSelectFork(rpc);
         if (block.chainid != 8453) vm.skip(true);
+        solver = vm.addr(solverPk);
 
         pm = RealPM(BASE_PM);
         FeedStub feed = new FeedStub();
@@ -309,12 +311,15 @@ contract EswapForkVerificationTest is Test {
             nonce: 1
         });
 
+        bytes32 digest = keccak256(abi.encodePacked("\x19\x01", ext.DOMAIN_SEPARATOR(), ext.hashJITSpotConsent(params)));
+        (uint8 v, bytes32 r, bytes32 ss) = vm.sign(solverPk, digest);
+        bytes memory sig = abi.encodePacked(r, ss, v);
+
         vm.prank(swapper);
-        (bool ok, bytes memory ret) = address(ext).call(abi.encodeCall(EswapRouterExt.executeJITSpotSwap, (params, bytes(""))));
+        (bool ok, bytes memory ret) = address(ext).call(abi.encodeCall(EswapRouterExt.executeJITSpotSwap, (params, sig)));
         console2.log("JIT succeeded:", ok);
         console2.log("JIT revert payload length:", ret.length);
         console2.logBytes(ret);
-        // [AUDIT S9-H01] Solver consent is now required; unsigned call should not succeed.
-        assertFalse(ok, "JIT spot swap must reject missing solver consent");
+        assertTrue(ok, "JIT spot swap should succeed with valid solver consent");
     }
 }

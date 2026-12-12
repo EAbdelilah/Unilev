@@ -186,7 +186,7 @@ const types = { TriggerOrder: [
     { name: "minAmountOut", type: "uint256" },
     { name: "closeDeadline", type: "uint256" },
     { name: "nonce", type: "uint256" },
-    { name: "executorTipBps", type: "uint8" },
+    { name: "executorTipBps", type: "uint16" },
 ] } as const
 const signature = await walletClient.signTypedData({
     account: trader, domain, types, primaryType: "TriggerOrder", message: order,

@@ -30,8 +30,7 @@ production contract, so the deployed stack now *is* `HEAD`:
 | **B2** | Live `UsdcTwapFeed` was missing the `maxEthFeedAge()` guard (`0x065dcecf` absent) | New feed `0xFCaBcc24bB71b42F8ACa94d187174bcfc05c5792` has the selector **and** returns `86400`; §4.3 |
 
 Tracked findings (non-blocking, documented in §6): `accumulatedYield` is dead
-storage (F-1), `partialLiquidation`'s success path is mathematically unreachable
-(F-2), fee-on-transfer *output* tokens leave an unbacked claim (F-4), the
+storage (F-1), fee-on-transfer *output* tokens leave an unbacked claim (F-4), the
 historical `< 350k gas` target is not met by the current open path (F-6), and
 eleven pre-existing suites were red at `HEAD` — ten from the `sender == router`
 hardening plus one stale keeper-payout expectation (F-8, test-only fix applied).
@@ -422,39 +421,46 @@ Certified (3x short, collateral 27.972 token1 @ 0.5 → `inUsd = 13.986`,
 | `test_UnwindFloor_OneWeiBelowReverts` | `floorUsd − 1` | reverts `UnwindBelowOracleFloor(13286…9999, 13286…0000)` |
 | `test_UnwindFloor_SandwichToBadDebtBlocked` | 10 of 13.986 oracle value | reverts; `badDebt` unchanged |
 
-### 3.2 Partial-liquidation survivor health — **PASS (fail-safe) with finding F-2**
+### 3.2 Partial-liquidation survivor health — **PASS (reachable, still fail-safe)** — S12-07
 
-`partialLiquidation` (`Logic3:77-233`) removes exactly
+`partialLiquidation` (`Logic3:77-240`) removes exactly
 `liqLiquidity = pos.liquidity * bps / 10000`, decrements `pos.liquidity` by that
 slice, removes `unwoundPrincipal = rehypPrincipal * bps / 10000` from the band,
 and decrements `rehypPrincipal` by it (`saturatingSub`) — the survivor's band
 principal is preserved proportionally, exactly as specified.
 
 Seizure is proportional (`liqCollateral = collateralAmount * bps / 10000`, **no**
-cover inflation — `A7-MED-04`), and debt is proportional
-(`liqDebt = totalPayout * bps / 10000`). The survivor is then re-checked with
+cover inflation — `A7-MED-04`). Since [AUDIT S12-07] debt is repaid from the
+slice's **whole realised net proceeds**
+(`liqDebt = min(totalSource - liqReward, totalPayout, borrowedAmount)`), not a
+proportional share of principal. The survivor is then re-checked with
 `EswapMarginLib.isLiquidatable(remainingCollUsd, remainingDebtUsd, leverage, …)`
 and reverts `PartialLiquidationLeavesUnhealthyPosition` if still unhealthy.
 
-**Finding F-2.** Because both `liqCollateral` and `liqDebt` scale by the same
-`bps` and the unwind surplus goes to the liquidator/trader (not back into the
-survivor's collateral), the survivor's collateral/debt ratio is *invariant* under
-`bps`. A position that is liquidatable before the partial is therefore
-liquidatable after it, for every `bps`. The success path is unreachable; every
-call reverts — atomically. This is **fail-safe** (no drip-liquidation, no
-sandbagging: the trader can still close normally), and it is why the whole
-`LIQUIDATION_COVER_BPS = 500` machinery now survives only as the
-`bps >= 9524 → InvalidLiquidationBps` guard. Recommendation: either delete the
-partial path, or make it able to improve the survivor (e.g. apply the unwind
-surplus to the survivor's debt) before advertising it to keepers.
+**Resolution of F-2.** The old proportional repayment kept `C/D` invariant
+under `bps`, so the survivor of an already-liquidatable position was always
+still liquidatable and the success path was unreachable. Repaying the slice's
+proceeds instead works because `(C - S)/(D - S) > C/D` whenever `C > D`:
+
+- **Solvent but liquidatable** (`C > D`): a large enough slice restores health,
+  so the partial succeeds and the position survives (test:
+  `test_PartialLiquidate_SolventLiquidatable_Succeeds`).
+- **Insolvent** (`C <= D`): selling its own collateral can never restore health,
+  so the gate still reverts and the keeper must use full liquidation (test:
+  `test_PartialLiquidation_InsolventPositionCannotBeRescued`).
+
+This remains fail-safe: the gate prevents drip-liquidation (after a successful
+partial the survivor is healthy, so a second partial reverts
+`PositionNotLiquidatable`), and the trader can always close normally.
 
 Certified:
 
 | Test | Result |
 |---|---|
 | `test_PartialLiquidation_ZeroBpsReverts` / `_10000BpsReverts` / `_9524BpsRevertsCoverCap` | `InvalidLiquidationBps` |
-| `test_PartialLiquidation_9523BpsHitsUnhealthySurvivor` | `PartialLiquidationLeavesUnhealthyPosition` |
-| `test_PartialLiquidation_ProportionalSliceCannotRescue` | 5000 bps → same revert (ratio invariance) |
+| `test_PartialLiquidation_9523BpsHitsUnhealthySurvivor` | `PartialLiquidationLeavesUnhealthyPosition` (insolvent fixture) |
+| `test_PartialLiquidation_InsolventPositionCannotBeRescued` | 5000 bps → same revert |
+| `test_PartialLiquidate_SolventLiquidatable_Succeeds` | survivor healthy, debt reduced by the slice's proceeds |
 | `test_PartialLiquidation_HealthyPositionReverts` | `PositionNotLiquidatable` |
 | `test_PartialLiquidation_RevertIsAtomic` | collateral/debt unchanged after the revert |
 
@@ -749,7 +755,7 @@ Artifacts: `scripts/v4/live/proofs/adapter-open-55743572.json`,
 | **B1** | **Blocker (release process)** | Default build produces a 25,056-byte `EswapMarginHook` (EIP-170 +480 B); only the `deploy` profile is legal | **RESOLVED for release** — deploy profile ships **24,423 B live** (+153 B). A plain `forge build` still fails; fix or keep the profile (§4.1) |
 | **B2** | **Blocker (artifact drift)** | Live `UsdcTwapFeed` lacked the `maxEthFeedAge()` guard present in source | **RESOLVED 2026-11-11** — new feed `0xFCaB…5792` has `maxEthFeedAge()` (`0x065dcecf`) → `86400` (§4.3) |
 | **F-1** | Info | `SolverDebt.accumulatedYield` is never incremented; seniority is principal-only | Document / or change design |
-| **F-2** | Low (fail-safe) | `partialLiquidation` success path is unreachable — proportional slice preserves C/D, so the survivor is always still liquidatable | Document or rework |
+| **F-2** | Low (fail-safe) | `partialLiquidation` success path was unreachable — proportional slice preserved C/D, so the survivor was always still liquidatable | **RESOLVED in working tree (AUDIT S12-07)** — the slice now repays its whole net proceeds as debt, so a solvent-but-liquidatable position can be restored to health; insolvent positions still revert (§3.2) |
 | **F-3** | Info | `insuranceCoverageBps` was `internal` in the split-logic storage → no public getter on the deployed hook (observability gap) | **RESOLVED 2026-11-11** — `insuranceCoverageBps()` now public on the hook, live `10000` |
 | **F-4** | Low (fail-closed) | Fee-on-transfer **output** tokens leave an unbacked ERC-6909 claim (real PM `settle()` reverts) | Keep off the asset list |
 | **F-5** | Info | 1inch Fusion settler was on the single-cap build (`MAINNET_PROOF.md` §16.3) | **RESOLVED 2026-11-11** — split caps live: `maxMakingAmount 5000e6` (USDC), `maxTakingAmount 5e18` (WETH), `caps = split` |

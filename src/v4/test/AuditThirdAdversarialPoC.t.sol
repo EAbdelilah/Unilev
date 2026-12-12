@@ -238,6 +238,87 @@ contract AuditThirdAdversarialPoC is BaseV4Test {
         assertEq(settlement.claimRepayment(malloryOrder), 27.5 ether, "mallory second: pro-rata share");
         assertEq(token0.balanceOf(address(settlement)), 0, "settlement drained");
     }
+
+    /// @dev [AUDIT S12-01] Regression: the closed-order denominator is monotonic,
+    ///      so a filler cannot re-claim and ratchet its entitlement up. With the
+    ///      old shrinking denominator the second call would have paid the remainder
+    ///      of mallory's principal out of alice's share.
+    function test_PoC_Settlement_RepeatedClaim_NoRatchet() public {
+        address alice = makeAddr("alice-ratchet");
+        address mallory = makeAddr("mallory-ratchet");
+
+        bytes32 aliceOrder = keccak256("alice-order-ratchet");
+        bytes32 malloryOrder = keccak256("mallory-order-ratchet");
+
+        manager.setNextSwapDelta(-50 ether, 48 ether);
+        _fill(aliceOrder, alice, makeAddr("aliceRecipientRatchet"));
+        manager.setNextSwapDelta(-50 ether, 48 ether);
+        _fill(malloryOrder, mallory, makeAddr("malloryRecipientRatchet"));
+
+        address aliceRecipient = settlement.orderRecipient(aliceOrder);
+        address malloryRecipient = settlement.orderRecipient(malloryOrder);
+
+        manager.setNextSwapDelta(48 ether, -47952000000000000000);
+        vm.prank(aliceRecipient);
+        router.closePosition(address(hook), key, aliceRecipient, address(settlement), 0);
+
+        manager.setNextSwapDelta(15 ether, -47952000000000000000);
+        vm.prank(malloryRecipient);
+        router.closePosition(address(hook), key, malloryRecipient, address(settlement), 0);
+
+        assertEq(token0.balanceOf(address(settlement)), 55 ether, "short receipts parked");
+        // D = 80 (both closed), receipts = 55 -> each order's FIXED share is 27.5.
+        vm.prank(mallory);
+        assertEq(settlement.claimRepayment(malloryOrder), 27.5 ether, "first claim");
+        // The denominator must not shrink under the claimant: no ratchet.
+        vm.prank(mallory);
+        vm.expectRevert(EswapSettlement.NothingToClaim.selector);
+        settlement.claimRepayment(malloryOrder);
+        // Alice's share is unchanged by mallory's claim.
+        vm.prank(alice);
+        assertEq(settlement.claimRepayment(aliceOrder), 27.5 ether, "claim order independent");
+        assertEq(token0.balanceOf(address(settlement)), 0, "settlement drained");
+    }
+
+    /// @dev [AUDIT S12-02] Regression: an order that was still open when the scan
+    ///      ran must be revisited once it closes. The old forward-only cursor had
+    ///      already advanced past it, so the denominator stayed low and the first
+    ///      claimer could take far more than its pro-rata share.
+    function test_PoC_Settlement_SyncBeforeClose_NoSkippedOrder() public {
+        address alice = makeAddr("alice-skip");
+        address mallory = makeAddr("mallory-skip");
+
+        bytes32 aliceOrder = keccak256("alice-order-skip");
+        bytes32 malloryOrder = keccak256("mallory-order-skip");
+
+        manager.setNextSwapDelta(-50 ether, 48 ether);
+        _fill(aliceOrder, alice, makeAddr("aliceRecipientSkip"));
+        manager.setNextSwapDelta(-50 ether, 48 ether);
+        _fill(malloryOrder, mallory, makeAddr("malloryRecipientSkip"));
+
+        // Both positions are still OPEN: the scan walks past both.
+        settlement.syncClosedOrders(address(token0), 10);
+        assertEq(settlement.closedOutstandingOwed(address(token0)), 0, "nothing closed yet");
+
+        address aliceRecipient = settlement.orderRecipient(aliceOrder);
+        address malloryRecipient = settlement.orderRecipient(malloryOrder);
+
+        // Now they close, with a shortfall (48 + 15 = 55 receipts vs 80 principal).
+        manager.setNextSwapDelta(48 ether, -47952000000000000000);
+        vm.prank(aliceRecipient);
+        router.closePosition(address(hook), key, aliceRecipient, address(settlement), 0);
+        manager.setNextSwapDelta(15 ether, -47952000000000000000);
+        vm.prank(malloryRecipient);
+        router.closePosition(address(hook), key, malloryRecipient, address(settlement), 0);
+
+        // Both must be counted despite the earlier scan; otherwise alice would
+        // take 40 and mallory 15.
+        vm.prank(alice);
+        assertEq(settlement.claimRepayment(aliceOrder), 27.5 ether, "alice pro-rata");
+        vm.prank(mallory);
+        assertEq(settlement.claimRepayment(malloryOrder), 27.5 ether, "mallory pro-rata");
+        assertEq(token0.balanceOf(address(settlement)), 0, "settlement drained");
+    }
 }
 
 /// @notice PoC 3 — JIT spot RFQ oracle bounds now fail-closed (F-01)

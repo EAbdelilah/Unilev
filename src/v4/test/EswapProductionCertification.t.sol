@@ -1028,19 +1028,25 @@ contract EswapSolverCertificationTest is LiquidationFixture {
     function test_PartialLiquidation_9523BpsHitsUnhealthySurvivor() public {
         _openShort();
         _makeLiquidatable();
-        manager.setNextSwapDelta(15 ether, -28 ether);
+        // [AUDIT S12-07] Proceeds scaled to the ~95% slice actually sold
+        // (26.66 token1 at ~0.536 token0/token1). The full-position delta
+        // would overpay the slice and heal the survivor.
+        manager.setNextSwapDelta(14 ether, -27 ether);
         vm.prank(liquidator);
         vm.expectRevert(EswapMarginHookLogicStorage.PartialLiquidationLeavesUnhealthyPosition.selector);
         router.partialLiquidate(address(hook), key, address(this), 0, 9523);
     }
 
-    function test_PartialLiquidation_ProportionalSliceCannotRescue() public {
+    function test_PartialLiquidation_InsolventPositionCannotBeRescued() public {
         _openShort();
         _makeLiquidatable();
-        manager.setNextSwapDelta(15 ether, -28 ether);
+        // [AUDIT S12-07] Proceeds for the 50% slice only (~7.5 token0). For an
+        // INSOLVENT position (C < D) selling its own collateral can never
+        // restore health, so the survivor gate still reverts and the keeper must
+        // use full liquidation. The solvent-but-liquidatable success path is
+        // covered in EswapPartialLiquidationTest.
+        manager.setNextSwapDelta(7.5 ether, -14 ether);
         vm.prank(liquidator);
-        // The proportional shrink preserves the collateral/debt ratio, so the
-        // survivor is always still liquidatable: the success path is unreachable.
         vm.expectRevert(EswapMarginHookLogicStorage.PartialLiquidationLeavesUnhealthyPosition.selector);
         router.partialLiquidate(address(hook), key, address(this), 0, 5000);
     }
@@ -1062,7 +1068,9 @@ contract EswapSolverCertificationTest is LiquidationFixture {
         _openShort();
         _makeLiquidatable();
         (uint256 collBefore, uint256 debtBefore) = _positions();
-        manager.setNextSwapDelta(15 ether, -28 ether);
+        // [AUDIT S12-07] Slice-sized proceeds so the survivor gate is what
+        // rejects the swap (and the revert must leave state untouched).
+        manager.setNextSwapDelta(7.5 ether, -14 ether);
 
         vm.prank(liquidator);
         vm.expectRevert(EswapMarginHookLogicStorage.PartialLiquidationLeavesUnhealthyPosition.selector);
@@ -1398,10 +1406,12 @@ contract EswapSignatureCertificationTest is Test {
             poolId: PoolId.unwrap(key.toId()),
             triggerPrice18: 1e18,
             aboveOrBelow: false,
-            minAmountOut: 0,
+            // [AUDIT S12-06] a signed order must carry a real payout floor
+            minAmountOut: 1,
             closeDeadline: block.timestamp + 1 hours,
             nonce: 7,
-            executorTipBps: 0
+            executorTipBps: 0,
+            positionEpoch: hook.positionEpoch(key.toId(), address(wallet))
         });
         bytes32 digest = keccak256(abi.encodePacked("\x19\x01", ext.DOMAIN_SEPARATOR(), ext.hashTriggerOrder(order)));
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(OWNER_PK, digest);
@@ -1410,12 +1420,56 @@ contract EswapSignatureCertificationTest is Test {
         vm.prank(address(wallet));
         ext.armTriggerOrder(key, order, sig);
 
-        (bytes32 poolId, uint256 triggerPrice18, bool aboveOrBelow,,, uint256 nonce,) =
+        (bytes32 poolId, uint256 triggerPrice18, bool aboveOrBelow,,, uint256 nonce,,) =
             ext.armedTriggerOrders(address(wallet), PoolId.unwrap(key.toId()));
         assertEq(poolId, PoolId.unwrap(key.toId()));
         assertEq(triggerPrice18, 1e18);
         assertFalse(aboveOrBelow);
         assertEq(nonce, 7);
+    }
+
+    /// @dev [AUDIT S12-14] An EIP-7702-delegated EOA carries a 23-byte
+    ///      `0xef0100 || target` designator (`code.length > 0`) while still
+    ///      signing with its EOA key. Both `EswapRouter` (`swapWithIntent`) and
+    ///      `EswapRouterExt` (`armTriggerOrder`) must accept its ECDSA signature.
+    function test_Eip7702DelegatedEOA_IntentAndTriggerSucceed() public {
+        // Install an EIP-7702 delegation designator on `owner` (an EOA derived from OWNER_PK).
+        vm.etch(owner, hex"ef01001111111111111111111111111111111111111111");
+        assertGt(owner.code.length, 0, "delegated EOA has non-empty code");
+
+        token0.mint(owner, 100 ether);
+        vm.prank(owner);
+        token0.approve(address(router), type(uint256).max);
+
+        EswapRouter.LendingIntent memory intent = _intent(77);
+        bytes memory sig = _signIntent(intent, OWNER_PK);
+        EswapRouter.SwapParams memory p = _params(intent);
+        p.hookData = abi.encode(false, uint8(intent.leverage), owner);
+        manager.setNextSwapDelta(-50 ether, 48 ether);
+
+        vm.prank(relayer);
+        router.swapWithIntent(p, owner, intent, sig);
+
+        (address posTrader,,,,,,,,) = hook.positions(key.toId(), owner);
+        assertEq(posTrader, owner, "EIP-7702 delegated EOA can open via signed intent");
+
+        // Now arm a trigger order signed by the same delegated EOA key.
+        EswapRouterExt.TriggerOrder memory order = EswapRouterExt.TriggerOrder({
+            poolId: PoolId.unwrap(key.toId()),
+            triggerPrice18: 1e18,
+            aboveOrBelow: false,
+            minAmountOut: 1,
+            closeDeadline: block.timestamp + 1 hours,
+            nonce: 77,
+            executorTipBps: 0,
+            positionEpoch: hook.positionEpoch(key.toId(), owner)
+        });
+        bytes32 digest = keccak256(abi.encodePacked("\x19\x01", ext.DOMAIN_SEPARATOR(), ext.hashTriggerOrder(order)));
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(OWNER_PK, digest);
+        vm.prank(owner);
+        ext.armTriggerOrder(key, order, abi.encodePacked(r, s, v));
+        (, uint256 armedPrice,,,,,,) = ext.armedTriggerOrders(owner, PoolId.unwrap(key.toId()));
+        assertEq(armedPrice, 1e18, "EIP-7702 delegated EOA can arm a trigger order");
     }
 }
 

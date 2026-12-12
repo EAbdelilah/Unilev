@@ -122,13 +122,16 @@ contract EswapFlashVault is Ownable {
     }
 
     /// @notice Return liquidity to the reserve.
+    /// @dev [AUDIT S12-11] Only pull `repaid = min(owed, amount)` so an over-repay
+    ///      cannot silently donate un-accounted excess tokens to the vault.
     function repay(uint256 amount) external {
         if (amount == 0) revert ZeroAmount();
         uint256 owed = outstanding[msg.sender];
         uint256 repaid = owed > amount ? amount : owed;
+        if (repaid == 0) revert ZeroAmount();
         outstanding[msg.sender] = owed - repaid;
         totalPulled = totalPulled > repaid ? totalPulled - repaid : 0;
-        asset.safeTransferFrom(msg.sender, address(this), amount);
-        emit Repaid(msg.sender, amount);
+        asset.safeTransferFrom(msg.sender, address(this), repaid);
+        emit Repaid(msg.sender, repaid);
     }
 }

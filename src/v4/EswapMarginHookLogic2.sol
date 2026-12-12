@@ -600,7 +600,9 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
             int24 lowerTick = floorGrid + spacing;
             return (lowerTick, lowerTick + spacing * 10);
         }
-        int24 upperTick = (r != 0) ? floorGrid + spacing : floorGrid;
+        // Token1-only: range sits at/below current tick so current price is above it.
+        // [S10-C03] Use floorGrid always (Euclidean floor) so upperTick <= currentTick.
+        int24 upperTick = floorGrid;
         return (upperTick - spacing * 10, upperTick);
     }
 
@@ -1107,6 +1109,19 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
             // reverts, so an oracle outage can no longer switch liquidation off.
             _cachePrice(Currency.unwrap(boughtCurrency));
             if (borrow > 0) _cachePrice(Currency.unwrap(borrowedToken));
+
+            // [AUDIT S12-09] Reject a high-leverage (>=10x) open that is already
+            // below the 105% maintenance threshold in the block it opens.
+            if (borrow > 0) {
+                uint8 lev = positions[key.toId()][trader].leverage;
+                if (lev >= 10) {
+                    uint256 collUsd = positionCollateralUSD[key.toId()][trader];
+                    uint256 debtUsd = _usdValueOf(Currency.unwrap(borrowedToken), borrow);
+                    if (collUsd > 0 && debtUsd > 0 && EswapMarginLib.isLiquidatable(collUsd, debtUsd, lev)) {
+                        revert PositionOpensLiquidatable();
+                    }
+                }
+            }
 
             // [I1] Clear every margin transient slot, not only the reentrancy guard.
             _getKey(TRADER_BASE, trader).tstore(bytes32(0));

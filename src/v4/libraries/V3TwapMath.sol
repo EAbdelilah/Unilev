@@ -18,6 +18,13 @@ import {TickMath} from "./TickMath.sol";
  *      window is differenced, divided by elapsed seconds, and converted back to a
  *      sqrt ratio with TickMath.
  *
+ *      [AUDIT S12-04] The helper also reports the timestamp of the newest pool
+ *      observation it used. A TWAP over a quiet pool is an extrapolation of the
+ *      last trade, so an honest age is what lets `PriceFeed`'s staleness bound
+ *      fire instead of the adapter fabricating `block.timestamp`. Observation
+ *      reads and `observe` are both guarded: a pool without enough history
+ *      (`OLD`) or one that returns garbage yields (0, 0) => fail closed.
+ *
  *      Ordering is auto-detected from the pool's `token0`/`token1` against the
  *      supplied `usdc`/`weth`. Unichain's USDC/WETH pool is token0=USDC /
  *      token1=WETH, but Base's deepest pool is token0=WETH/token1=USDC (WETH
@@ -37,6 +44,50 @@ library V3TwapMath {
         view
         returns (uint256)
     {
+        return _consultPrice(pool, window, usdc, weth);
+    }
+
+    /// @notice Same price as {consultUsdcPerWeth18} plus the age source.
+    /// @return price18  USDC (18-dec) per 1 WETH, or 0 when unavailable.
+    /// @return lastObsTs Timestamp of the newest pool observation the TWAP leans
+    ///                   on (the last price-moving write), or 0 when unavailable.
+    function consultUsdcPerWeth18WithTimestamp(address pool, uint32 window, address usdc, address weth)
+        internal
+        view
+        returns (uint256 price18, uint256 lastObsTs)
+    {
+        price18 = _consultPrice(pool, window, usdc, weth);
+        if (price18 == 0) return (0, 0);
+        lastObsTs = lastObservationTimestamp(pool);
+        if (lastObsTs == 0 || lastObsTs > block.timestamp) return (0, 0);
+    }
+
+    /// @notice Timestamp of the newest observation in the pool's oracle buffer.
+    /// @dev `slot0().observationIndex` points at the most recently written
+    ///      observation, so its `blockTimestamp` is when the pool last moved
+    ///      (or when its oracle was last touched). Returns 0 if the pool reverts
+    ///      or reports a zero timestamp, which the callers treat as "no price".
+    ///      A pool whose cardinality is 1 never writes again after creation; its
+    ///      timestamp is then the pool's creation time, and the staleness bound in
+    ///      `PriceFeed` correctly rejects a TWAP extrapolated from it.
+    function lastObservationTimestamp(address pool) internal view returns (uint256) {
+        IUniswapV3Pool p = IUniswapV3Pool(pool);
+        try p.slot0() returns (uint160, int24, uint16 observationIndex, uint16, uint16, uint8, bool) {
+            try p.observations(observationIndex) returns (uint32 blockTimestamp, int56, uint160, bool) {
+                return uint256(blockTimestamp);
+            } catch {
+                return 0;
+            }
+        } catch {
+            return 0;
+        }
+    }
+
+    /// @dev Core TWAP derivation. Never reverts on a pool that lacks history:
+    ///      `observe` reverts `OLD` when the requested window predates the oldest
+    ///      observation, and that must be a "no price" signal, not a liveness bug
+    ///      that bricks every position read.
+    function _consultPrice(address pool, uint32 window, address usdc, address weth) private view returns (uint256) {
         IUniswapV3Pool p = IUniswapV3Pool(pool);
 
         address t0 = p.token0();
@@ -48,7 +99,12 @@ library V3TwapMath {
         uint32[] memory ago = new uint32[](2);
         ago[0] = window;
         ago[1] = 0;
-        (int56[] memory tickCumulatives,) = p.observe(ago);
+        int56[] memory tickCumulatives;
+        try p.observe(ago) returns (int56[] memory ticks, uint160[] memory) {
+            tickCumulatives = ticks;
+        } catch {
+            return 0;
+        }
 
         uint56 elapsed = uint56(window);
         if (elapsed == 0) return 0;

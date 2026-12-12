@@ -146,6 +146,9 @@ contract EswapLiquidatorIncentiveTest is BaseV4Test {
         _openShort();
         _makeLiquidatable();
         (, uint256 c0, uint256 b0,,) = _readPosition();
+        // [AUDIT S12-07] Proceeds for the 50% slice (~7.5 token0), not the
+        // whole-position delta, so the survivor gate is what rejects it.
+        manager.setNextSwapDelta(7.5 ether, -14 ether);
 
         uint256 liquidatorBefore = token0.balanceOf(liquidator);
         uint256 traderBefore = token0.balanceOf(address(this));

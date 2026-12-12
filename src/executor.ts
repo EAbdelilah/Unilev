@@ -170,10 +170,18 @@ export const EXECUTOR_ABI = [
       },
     ],
     outputs: [
-      { name: 'venueOut', type: 'int256' },
-      { name: 'repay', type: 'uint256' },
-      { name: 'touchedStandardPool', type: 'uint256' },
-      { name: 'profit', type: 'uint256' },
+      // [AUDIT S12-08] These names MUST match `dryRunArbitrage` in
+      // `contracts/EswapArbitrageExecutor.sol` field-for-field. They previously
+      // did not: index 0 (`pnl`, signed) was labelled `venueOut`, index 1
+      // (`opened`) `repay`, index 2 (`closed`) `touchedStandardPool` and index 3
+      // (`venueOut`) `profit`. The types happened to line up, so the call encoded
+      // and decoded cleanly while `dryRun()` gated on the WRONG numbers — it
+      // refused every successful close (treating `closed != 0` as "touched the
+      // standard pool") and read the always-zero venue output as the profit.
+      { name: 'pnl', type: 'int256' },
+      { name: 'opened', type: 'uint256' },
+      { name: 'closed', type: 'uint256' },
+      { name: 'venueOut', type: 'uint256' },
     ],
   },
   {
@@ -354,20 +362,21 @@ export type SubmissionResult = SimulationResult | BroadcastResult | Refusal
 /**
  * Result of a contract-side dry run.
  *
- * `venueOut` is SIGNED: a negative value means the venue took that much of the
- * flash asset rather than returning it. It is the normal result for a same-pool
- * unwind, and reading it as an unsigned amount turns a loss into an apparent
- * multi-billion-unit windfall.
+ * [AUDIT S12-08] The shape mirrors `dryRunArbitrage` exactly. The previous
+ * interface (`venueOut`/`repay`/`touchedStandardPool`/`profit`) described a
+ * three-leg round trip that does not exist: the close already settles in the
+ * flash asset, so there is no external venue leg. `closed` is the close payout,
+ * measured in `flashAsset` units, and `venueOut` is always 0.
  */
 export interface DryRunResult {
-  /** Flash-asset amount the venue returned. Negative = the venue cost us. */
+  /** Contract-measured P&L in flash-asset base units. Signed. */
+  pnl: bigint
+  /** Collateral the leveraged open produced, in `tokenOut` units. */
+  opened: bigint
+  /** Close payout, in flash-asset (debt-currency) base units. */
+  closed: bigint
+  /** Always 0 — the executor has no external venue leg (S12-08). */
   venueOut: bigint
-  /** Principal + premium the flash loan must be repaid with. */
-  repay: bigint
-  /** 1 if the unwind touched the same pool the hook fills through. */
-  touchedStandardPool: bigint
-  /** Contract-measured profit in flash-asset base units. */
-  profit: bigint
 }
 
 export interface ExecutorOptions {
@@ -409,12 +418,12 @@ export class EswapExecutor {
   /**
    * Build a plan from a fresh quote.
    *
-   * Every floor is non-zero by construction: each is derived from the quoted
-   * output minus a slippage buffer, never hardcoded to `0`. A zero floor would
-   * disable the contract's own protection.
+   * Every ACTIVE floor is non-zero by construction: each is derived from the
+   * quoted output minus a slippage buffer, never hardcoded to `0`. A zero floor
+   * would disable the contract's own protection.
    *
-   * UNIT SAFETY — the three floors are in three DIFFERENT currencies, and two
-   * of them are not in `tokenOut`:
+   * [AUDIT S12-08] There are now exactly TWO active floors, in two DIFFERENT
+   * currencies, and only one of them is in `tokenOut`:
    *
    *   - `minOpenOut`  `tokenOut` (ETH, 18dp) — collateral the open must produce.
    *   - `minCloseOut` DEBT currency (USDC, 6dp). The hook settles the close as
@@ -422,12 +431,19 @@ export class EswapExecutor {
    *     principal is registered in the debt currency, so this floor is compared
    *     against micro-dollars. Deriving it from `eswapOut` compares wei against
    *     micro-dollars and yields a floor ~1e12x too large.
-   *   - `minVenueOut` `flashAsset` (USDC, 6dp) — the venue swaps
-   *     `tokenOut -> flashAsset` and its return value is denominated there.
    *
-   * Both USDC floors therefore have to be supplied by the caller from quotes in
-   * USDC units. There is no honest way to infer them from a `tokenOut` quote,
-   * and guessing is what produced the two off-by-1e12 floors this replaces.
+   * `minVenueOut` is GONE. The executor used to take a third, `flashAsset`-
+   * denominated floor for an external `tokenOut -> flashAsset` unwind, but that
+   * leg never existed: `closePosition` already settles the trader in the debt
+   * currency, which for the adapter's always-LONG open is `flashAsset`. The
+   * contract now rejects a non-zero `minVenueOut` (`VenueLegRemoved`) rather
+   * than silently ignoring it, so this builder MUST emit `0n`. `venueQuoteOut`
+   * is kept as an accepted-but-unused option so existing callers do not break;
+   * it no longer influences the plan.
+   *
+   * `minCloseOut` therefore has to be supplied by the caller from a quote in
+   * USDC units. There is no honest way to infer it from a `tokenOut` quote, and
+   * guessing is what produced the off-by-1e12 floor this replaces.
    */
   buildPlan(
     quote: Quote,
@@ -438,11 +454,11 @@ export class EswapExecutor {
       venueData: Hex
       market: MarketConfig
       /**
-       * Best external venue's expected output for the unwind leg, in
-       * `market.tokenIn` (flash asset, USDC 6dp) base units. Required — see the
-       * unit note above.
+       * DEPRECATED [AUDIT S12-08]: there is no external unwind leg, so this is
+       * ignored. Accepted only for source compatibility. Do not use it to size
+       * anything — the contract requires `minVenueOut == 0`.
        */
-      venueQuoteOut: bigint
+      venueQuoteOut?: bigint
       /**
        * Floor for the close leg in DEBT-currency base units (USDC, 6dp).
        * Required — the hook compares this against `netToTrader`, which is
@@ -460,9 +476,6 @@ export class EswapExecutor {
     if (slippageBps <= 0n) throw new Error('slippageBps must be positive')
     if (slippageBps >= 10_000n) throw new Error('slippageBps must be < 10_000')
 
-    if (opts.venueQuoteOut <= 0n) {
-      throw new Error('venueQuoteOut must be positive — no external venue quote to floor against')
-    }
     if (opts.minCloseOut <= 0n) {
       throw new Error(
         'minCloseOut must be positive — the close floor is denominated in the debt currency ' +
@@ -478,14 +491,15 @@ export class EswapExecutor {
     // `minOpenOut` is the one floor genuinely derived from `eswapOut`: the open
     // really does have to deliver that much collateral.
     const minOpenOut = slip(quote.eswapOut)
-    // `minCloseOut` and `minVenueOut` are caller-supplied USDC figures.
+    // `minCloseOut` is the caller-supplied debt-currency floor.
     const minCloseOut = opts.minCloseOut
-    const minVenueOut = slip(opts.venueQuoteOut)
+    // [AUDIT S12-08] Must be zero: the contract rejects a non-zero value, and
+    // there is no venue output to floor against.
+    const minVenueOut = 0n
 
     for (const [label, value] of [
       ['minOpenOut', minOpenOut],
       ['minCloseOut', minCloseOut],
-      ['minVenueOut', minVenueOut],
     ] as const) {
       if (value <= 0n) throw new Error(`${label} collapsed to zero — refusing to build a plan`)
     }
@@ -530,10 +544,9 @@ export class EswapExecutor {
    * quote is an estimate of the same thing and will disagree whenever the pool
    * moves between the quote and the inclusion.
    *
-   * `profit <= 0` and `touchedStandardPool != 0` are both hard refusals. A plan
-   * that unwinds through the pool the hook fills through is a wash trade by
-   * construction and can never clear its cost floor, no matter how the quote
-   * looks.
+   * [AUDIT S12-08] `pnl <= 0` is the hard refusal. The old `touchedStandardPool`
+   * gate was reading `closed` (due to the mislabelled ABI) and therefore refused
+   * every successful round trip; there is no venue leg left to "touch" a pool.
    */
   async dryRun(plan: ArbPlan): Promise<DryRunResult | { refusal: string }> {
     if (!this.isConfigured) return { refusal: 'executor address is not configured' }
@@ -547,21 +560,9 @@ export class EswapExecutor {
         args: [toPlanTuple(plan)],
         account,
       })
-      const [venueOut, repay, touchedStandardPool, profit] = result as [
-        bigint,
-        bigint,
-        bigint,
-        bigint,
-      ]
-      if (touchedStandardPool !== 0n) {
-        return {
-          refusal:
-            'plan unwinds through the same standard pool the hook fills through — ' +
-            'structurally loss-making, refusing',
-        }
-      }
-      if (profit <= 0n) return { refusal: `contract-measured profit is ${profit} (needs > 0)` }
-      return { venueOut, repay, touchedStandardPool, profit }
+      const [pnl, opened, closed, venueOut] = result as [bigint, bigint, bigint, bigint]
+      if (pnl <= 0n) return { refusal: `contract-measured profit is ${pnl} (needs > 0)` }
+      return { pnl, opened, closed, venueOut }
     } catch (err) {
       return { refusal: err instanceof Error ? err.message : String(err) }
     }

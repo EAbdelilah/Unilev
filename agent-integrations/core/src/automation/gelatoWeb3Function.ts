@@ -73,7 +73,7 @@ export const TRIGGER_ORDER_EIP712_TYPES = {
         { name: "minAmountOut", type: "uint256" },
         { name: "closeDeadline", type: "uint256" },
         { name: "nonce", type: "uint256" },
-        { name: "executorTipBps", type: "uint8" },
+        { name: "executorTipBps", type: "uint16" },
     ],
 } as const;
 

@@ -53,6 +53,7 @@ contract EswapSettlement is Ownable, ReentrancyGuard {
     error OrderAlreadyFilled();
     error CloseFailed();
     error InvalidNotional();
+    error InvalidLeverage();
 
     event PositionFilled(
         bytes32 indexed orderId, address indexed recipient, address indexed tokenIn, uint256 marginAmount
@@ -67,6 +68,9 @@ contract EswapSettlement is Ownable, ReentrancyGuard {
     error NotFiller();
     error NothingToClaim();
     error PositionStillOpen();
+    // [AUDIT S12-02] A claim cannot be priced until a full sweep has proven the
+    // closed-order denominator covers every receipt currently held.
+    error SyncRequired();
 
     // M-3: orderId replay protection
     mapping(bytes32 => bool) public filledOrders;
@@ -96,13 +100,12 @@ contract EswapSettlement is Ownable, ReentrancyGuard {
     // order opened. A later epoch means the order's position has since closed.
     mapping(bytes32 => uint256) public orderEpoch;
 
-    // [AUDIT F-04] Aggregate principal owed per repayment token. `_settle` pays
-    // the settlement as a single `positionSolver`, so every order's borrow-leg
-    // repayment lands in ONE balance with no per-order attribution; the only cap
-    // on a claim used to be `balanceOf(this)`, which let the first claimer take
-    // another filler's repayment whole. Claims are now capped pro-rata:
-    // `principal * balance / totalOwed`, and the shortfall is shared instead of
-    // being absorbed by whoever claims last. Order-independent by construction.
+    // [AUDIT F-04] Aggregate LIFETIME principal owed per repayment token.
+    // `_settle` pays the settlement as a single `positionSolver`, so every
+    // order's borrow-leg repayment lands in ONE balance with no per-order
+    // attribution. Claims are capped pro-rata: `principal * receipts /
+    // closedPrincipal`. `totalPrincipalOwed` is decremented as claims are paid
+    // so `rescueToken` can never sweep a filler's unpaid principal.
     mapping(address => uint256) public totalPrincipalOwed;
     // [AUDIT NF-02 follow-up] Per-token list of order ids, used to compute the
     // claimable (closed-but-unclaimed) owed denominator. Open orders are
@@ -118,14 +121,30 @@ contract EswapSettlement is Ownable, ReentrancyGuard {
     mapping(address => uint256) public totalRepaid;
     mapping(bytes32 => uint256) public fillerClaimed;
 
-    // [AUDIT S9-H03] Bounded scan / non-dilutive denominator accounting.
-    // `closedOutstandingOwed` tracks only OUTSTANDING principal for orders that
-    // are known-closed (countedClosed). It excludes open orders and fully-paid
-    // orders, preventing cross-epoch dilution. syncClosedOrders() advances the
-    // scan cursor in bounded batches so claimRepayment never loops unboundedly.
+    // [AUDIT S9-H03 / S12-01 / S12-02] Closed-order denominator + resume-safe
+    // sweep.
+    //
+    // `closedOutstandingOwed` is the MONOTONIC lifetime principal of every order
+    // observed as closed. It is only ever increased (when an order is first
+    // counted) and NEVER reduced by a payout. Decrementing it on every claim
+    // while `receipts` stayed invariant was the S12-01 ratchet: a filler could
+    // re-claim and its entitlement `principal * receipts / shrinkingDenominator`
+    // grew on each call until it had drained the whole pot.
+    //
+    // `repayScanCursor` WRAPS (S12-02): an order that is still open when first
+    // scanned is revisited on later passes instead of being skipped forever.
+    // `sweepReady` is set only when a full pass completed with no receipt
+    // arriving mid-pass, which proves the denominator already includes every
+    // order whose repayment is in the contract. `claimRepayment` refuses to
+    // price a claim until that holds, so an unscanned closed order can never be
+    // diluted out of its share.
     mapping(address => uint256) public repayScanCursor;
     mapping(address => uint256) public closedOutstandingOwed;
     mapping(bytes32 => bool) public countedClosed;
+    mapping(address => bool) public sweepReady;
+    mapping(address => uint256) public lastSweptReceipts;
+    mapping(address => uint256) private _passStartReceipts;
+    uint256 private constant SWEEP_CHUNK = 250;
 
     event ClosedOrdersSynced(address indexed token, uint256 from, uint256 to, uint256 addedOutstanding);
 
@@ -155,6 +174,7 @@ contract EswapSettlement is Ownable, ReentrancyGuard {
     )
         external
         payable
+        nonReentrant
     {
         // M-3 FIX: Prevent duplicate fills
         if (filledOrders[orderId]) revert OrderAlreadyFilled();
@@ -177,7 +197,12 @@ contract EswapSettlement is Ownable, ReentrancyGuard {
 
         (,, address recipient) = abi.decode(hookData, (bool, uint8, address));
         // [FIX H-4] Never open a position under the zero address.
-        if (recipient == address(0)) revert ZeroAddress();
+        // [AUDIT S12-12] Also reject `recipient == address(this)` (which would
+        // permanently trap the position inside the settlement contract) and
+        // enforce the protocol leverage bounds (1..20) before `leverage - 1` or
+        // `notional` approval math can run.
+        if (recipient == address(0) || recipient == address(this)) revert ZeroAddress();
+        if (leverage == 0 || leverage > 20) revert InvalidLeverage();
 
         uint256 marginAmount = uint256(amountSpecified < 0 ? -amountSpecified : amountSpecified);
         uint256 borrowAmount = marginAmount * uint256(leverage - 1);
@@ -202,7 +227,8 @@ contract EswapSettlement is Ownable, ReentrancyGuard {
             key: key,
             standardPoolKey: standardPoolKey,
             zeroForOne: zeroForOne,
-            amountSpecified: amountSpecified,
+            // [AUDIT S10-C03/S9-M05] Router expects exact-input (negative) amountSpecified.
+            amountSpecified: -int256(marginAmount),
             leverage: leverage,
             solver: address(this),
             hookData: abi.encode(true, leverage, recipient),
@@ -248,30 +274,91 @@ contract EswapSettlement is Ownable, ReentrancyGuard {
     }
 
     /// @notice Permissionless bounded scan that marks closed orders and adds
-    ///         their outstanding principal to `closedOutstandingOwed[token]`.
-    /// @dev [AUDIT S9-H03] Prevents unbounded claimRepayment loops and avoids
-    ///      diluting closed-order entitlements with still-open or fully-paid orders.
+    ///         their principal to the monotonic `closedOutstandingOwed[token]`.
+    /// @dev [AUDIT S9-H03/S10-H05/S12-02] The cursor WRAPS: a bounded pass that
+    ///      ends before the last index resumes there on the next call, and once
+    ///      the end is reached it restarts at zero, so no order is ever skipped
+    ///      permanently. A pass only marks the denominator "ready" when no
+    ///      receipt arrived while it was running (otherwise a position may have
+    ///      closed after its slot was scanned and another pass is required).
+    ///      Fully-settled/zero-principal entries are swap-popped to bound
+    ///      storage without changing the lifetime denominator.
     function syncClosedOrders(address token, uint256 maxScan) public returns (uint256 scanned, uint256 added) {
         bytes32[] storage ids = orderIdsByToken[token];
-        uint256 len = ids.length;
+        if (ids.length == 0) {
+            sweepReady[token] = true;
+            lastSweptReceipts[token] = _receipts(token);
+            emit ClosedOrdersSynced(token, 0, 0, 0);
+            return (0, 0);
+        }
+        if (maxScan == 0) maxScan = 1;
+
         uint256 i = repayScanCursor[token];
-        uint256 end = i + maxScan;
-        if (end > len) end = len;
-        for (; i < end; i++) {
+        if (i >= ids.length) i = 0;
+        if (i == 0) _passStartReceipts[token] = _receipts(token);
+        uint256 start = i;
+
+        uint256 processed;
+        while (i < ids.length && processed < maxScan) {
             bytes32 oid = ids[i];
-            if (countedClosed[oid]) continue;
             uint256 p = fillerPrincipal[oid];
             uint256 paid = fillerClaimed[oid];
-            if (p == 0 || paid >= p) continue;
-            if (_positionStillOpen(oid)) continue;
-            countedClosed[oid] = true;
-            uint256 outstanding = p - paid;
-            closedOutstandingOwed[token] += outstanding;
-            added += outstanding;
+            // [S10-H05] Swap-pop fully settled / zero-principal entries. The
+            // slot now holds the former tail element, so do NOT advance `i`:
+            // that element has not been examined in this pass yet.
+            if (p == 0 || paid >= p) {
+                if (countedClosed[oid]) delete countedClosed[oid];
+                uint256 last = ids.length - 1;
+                if (i != last) ids[i] = ids[last];
+                ids.pop();
+                processed++;
+                if (i >= ids.length && ids.length > 0) i = 0;
+                continue;
+            }
+            if (!countedClosed[oid] && !_positionStillOpen(oid)) {
+                countedClosed[oid] = true;
+                // Monotonic LIFETIME principal (S12-01): never reduced later.
+                closedOutstandingOwed[token] += p;
+                added += p;
+            }
+            i++;
+            processed++;
         }
-        repayScanCursor[token] = i;
-        emit ClosedOrdersSynced(token, i - scanned, i, added);
-        scanned = end - (end > maxScan ? end - maxScan : 0);
+
+        if (i >= ids.length) {
+            // Full pass completed. Only "ready" if the receipt set did not move
+            // while we were scanning; otherwise an order may have closed after
+            // its slot and needs another pass.
+            repayScanCursor[token] = 0;
+            uint256 nowReceipts = _receipts(token);
+            if (nowReceipts == _passStartReceipts[token]) {
+                sweepReady[token] = true;
+                lastSweptReceipts[token] = nowReceipts;
+            } else {
+                sweepReady[token] = false;
+            }
+        } else {
+            repayScanCursor[token] = i;
+            sweepReady[token] = false;
+        }
+        emit ClosedOrdersSynced(token, start, repayScanCursor[token], added);
+        scanned = processed;
+    }
+
+    /// @dev Receipts this settlement has ever taken in for `token`: what is still
+    ///      here plus everything already paid out. Invariant across claim order.
+    function _receipts(address token) internal view returns (uint256) {
+        return NativeTokens.balanceOf(Currency.wrap(token), address(this)) + totalRepaid[token];
+    }
+
+    /// @dev Block a claim until the denominator provably covers every receipt
+    ///      currently held. Runs one bounded sweep chunk itself; if the list is
+    ///      larger than one chunk the caller must drive `syncClosedOrders`
+    ///      externally (the revert would otherwise roll the progress back).
+    function _ensureSweep(address token) internal {
+        if (sweepReady[token] && _receipts(token) == lastSweptReceipts[token]) return;
+        syncClosedOrders(token, SWEEP_CHUNK);
+        if (!sweepReady[token] || _receipts(token) != lastSweptReceipts[token]) revert SyncRequired();
     }
 
     /**
@@ -294,9 +381,12 @@ contract EswapSettlement is Ownable, ReentrancyGuard {
      *      uncovered liquidation shortfall the settlement holds less than it
      *      owes. Each order is entitled to `principal * receipts / closedOwed`
      *      where `receipts` is everything this token has ever repaid here (the
-     *      current balance plus what was already paid out), so every filler
-     *      absorbs the same fraction of the loss regardless of the order in
-     *      which claims are made. [AUDIT F-04 / WH-01]
+     *      current balance plus what was already paid out), and `closedOwed` is
+     *      the MONOTONIC lifetime principal of every order observed as closed.
+     *      Because the denominator never shrinks, repeated claims converge to a
+     *      fixed per-order entitlement instead of ratcheting up, and the split is
+     *      independent of the order in which fillers claim. [AUDIT F-04 /
+     *      WH-01 / S12-01]
      */
     function claimRepayment(bytes32 orderId) external nonReentrant returns (uint256 amount) {
         address filler = orderFiller[orderId];
@@ -309,13 +399,18 @@ contract EswapSettlement is Ownable, ReentrancyGuard {
 
         address token = fillerToken[orderId];
 
-        // [AUDIT S9-H03] Lazily count this closed order and opportunistically
-        // sync a small bounded window so claims do not scan the full history.
+        // [AUDIT S12-01/S12-02] Price the claim only against a denominator that
+        // provably includes every closed order whose repayment is already here.
+        // A bounded, wrapping sweep does this; large lists must be driven via the
+        // permissionless `syncClosedOrders` first.
+        _ensureSweep(token);
+        // Defensive: the order passed the closure gate above, so it belongs in the
+        // denominator. Counting it can only INCREASE the denominator and thus
+        // lower this claim, never over-pay it.
         if (!countedClosed[orderId]) {
             countedClosed[orderId] = true;
-            closedOutstandingOwed[token] += (principal - paid);
+            closedOutstandingOwed[token] += principal;
         }
-        syncClosedOrders(token, 50);
 
         uint256 closedOwed = closedOutstandingOwed[token];
         if (closedOwed == 0) revert NothingToClaim();
@@ -326,10 +421,8 @@ contract EswapSettlement is Ownable, ReentrancyGuard {
         // [AUDIT WH-01] Entitlement = principal's share of the RECEIPTS the
         // settlement has ever taken in for this token (what is still here plus
         // what was already paid out), minus what this order already received.
-        // Dividing by receipts rather than by the shrinking balance means the
-        // split does not depend on claim order and no loss is finalised against
-        // whoever claims first; an unpaid remainder simply stays claimable if
-        // more repayments land later.
+        // The denominator is MONOTONIC (S12-01), so repeated claims converge to
+        // a fixed per-order entitlement instead of ratcheting upward.
         uint256 receipts = available + totalRepaid[token];
         uint256 entitlement = FullMath.mulDiv(principal, receipts, closedOwed);
         if (entitlement > principal) entitlement = principal;
@@ -345,14 +438,10 @@ contract EswapSettlement is Ownable, ReentrancyGuard {
         // Effects FIRST (CEI), then interactions.
         fillerClaimed[orderId] = paid + amount;
         totalRepaid[token] += amount;
-        // [AUDIT S9-H03] Track outstanding (not just cumulative principal) so the
-        // denominator is not diluted by already-paid principal across epochs.
-        uint256 owedOutstanding = closedOutstandingOwed[token];
-        closedOutstandingOwed[token] = owedOutstanding > amount ? owedOutstanding - amount : 0;
+        // [AUDIT S12-01] Do NOT decrement `closedOutstandingOwed`: it is the
+        // lifetime closed principal and must stay monotonic. Only the unpaid
+        // principal (used to bound owner rescue) is reduced here.
         totalPrincipalOwed[token] = totalPrincipalOwed[token] > amount ? totalPrincipalOwed[token] - amount : 0;
-        if (fillerClaimed[orderId] >= principal) {
-            countedClosed[orderId] = true; // remains counted; outstanding already reduced
-        }
         emit RepaymentClaimed(orderId, filler, token, amount);
 
         // Interactions LAST.

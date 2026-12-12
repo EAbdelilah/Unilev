@@ -126,6 +126,9 @@ abstract contract EswapMarginHookLogicStorage {
     error OraclePriceUnavailable();
     /// @dev [AUDIT F-08] No deferred payout to claim.
     error NoPayoutCredit();
+    /// @dev [AUDIT S12-09] Reject an open whose execution cost + fee leaves the
+    ///      new position already below its maintenance threshold in the opening block.
+    error PositionOpensLiquidatable();
 
     // ─── Events ───────────────────────────────────────────────────────────────
     event HookSwap(

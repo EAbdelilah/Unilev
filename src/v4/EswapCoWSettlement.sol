@@ -334,6 +334,10 @@ contract EswapCoWSettlement is CowSigning {
         if (order.kind != CowOrder.KIND_SELL) revert InvalidOrderKind();
         if (order.partiallyFillable) revert PartiallyFillableNotSupported();
         if (order.feeAmount != 0) revert FeeNotSupported(order.feeAmount);
+        // [AUDIT S12-03] `buyAmount` becomes the router's `minAmountOut`. A zero
+        // (or absent) floor would let the fill execute at any price, so reject it
+        // here instead of silently disabling slippage protection downstream.
+        if (order.buyAmount == 0) revert InvalidAmount();
         if (
             order.sellTokenBalance != CowOrder.BALANCE_ERC20 || order.buyTokenBalance != CowOrder.BALANCE_ERC20
         ) revert UnsupportedTokenBalance();

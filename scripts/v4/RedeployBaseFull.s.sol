@@ -97,6 +97,9 @@ contract RedeployBaseFull is Script {
     // Chainlink ETH/USD (8 decimals). PriceFeed stores it under NATIVE_ETH_PRICE_KEY,
     // which is WETH -- so `setPriceFeed` MUST use WETH as the key.
     address constant ETH_USD_FEED = 0x71041dddad3595F9CEd3DcCFBe3D1F4b0a16Bb70;
+    // [AUDIT S12-04] Real Chainlink USDC/USD (8 decimals) used as the independent
+    // cross-check for the V3-derived USDC price.
+    address constant USDC_USD_FEED = 0x7e860098F58bBFC8648a4311b374B1D669a2bc6B;
     address constant L2_SEQUENCER_UPTIME_FEED = 0xBCF85224fc0756B9Fa45aA7892530B47e10b6433;
     // Deepest Base USDC/WETH Uniswap V3 pool (0.05% tier) for the USDC TWAP leg.
     address constant USDC_WETH_V3_POOL = 0xd0b53D9277642d899DF5C87A3966A349A798F224;
@@ -155,8 +158,20 @@ contract RedeployBaseFull is Script {
         // B2: the live adapter was built with the OLD 5-arg constructor and has
         // no `maxEthFeedAge`, so a stale ETH/USD answer could be priced off an
         // old anchor. HEAD fails closed instead (returns 0 -> StalePrice).
-        UsdcTwapFeed usdcTwap =
-            new UsdcTwapFeed(USDC_WETH_V3_POOL, ETH_USD_FEED, TWAP_WINDOW, USDC, WETH, ETH_FEED_MAX_AGE);
+        // [AUDIT S12-04/05] The adapter now (a) stamps `updatedAt` from the newest
+        // pool observation instead of `block.timestamp`, (b) cross-checks the
+        // derived USDC/USD against the REAL Chainlink USDC/USD anchor and fails
+        // closed on >2% divergence, and (c) enforces the L2 sequencer gate.
+        UsdcTwapFeed usdcTwap = new UsdcTwapFeed(
+            USDC_WETH_V3_POOL,
+            ETH_USD_FEED,
+            TWAP_WINDOW,
+            USDC,
+            WETH,
+            ETH_FEED_MAX_AGE,
+            USDC_USD_FEED,
+            L2_SEQUENCER_UPTIME_FEED
+        );
         priceFeed.setPriceFeed(USDC, address(usdcTwap), 18);
         console.log("UsdcTwapFeed deployed at:", address(usdcTwap));
         console.log("  maxEthFeedAge:", usdcTwap.maxEthFeedAge());

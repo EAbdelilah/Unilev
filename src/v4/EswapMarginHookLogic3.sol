@@ -171,34 +171,42 @@ contract EswapMarginHookLogic3 is BaseHook, EswapMarginHookLogicStorage {
             unwindAmount
         );
 
-        // Repay the proportional share of the solver claim first.
+        // [AUDIT S12-07] Repay as much of the solver claim as the slice actually
+        // realised, NOT a proportional share of the debt.
+        //
+        // Why: a proportional slice removes `f` of the collateral AND `f` of the
+        // debt, so the survivor's collateral/debt ratio is unchanged. The previous
+        // gate required the survivor to be healthy, which is unsatisfiable for a
+        // position that was already liquidatable -> the feature was dead code.
+        //
+        // Repaying the slice's whole debt-currency proceeds makes debt fall by
+        // (almost) the same ABSOLUTE amount as the collateral. Since
+        // (C - S)/(D - S) > C/D whenever C > D, this RAISES the ratio of a
+        // solvent-but-liquidatable position (C > D) and lets the health gate pass.
+        // An insolvent position (C <= D) can never be repaired by selling its own
+        // collateral, so the gate below still reverts and the keeper must use a
+        // full liquidation. This keeps `liquidationBps` economically meaningful:
+        // the keeper must slice enough to clear the maintenance threshold.
         address solver = positionSolver[poolId][trader];
         SolverDebt storage debt = solverDebts[poolId][trader][solver];
         uint256 totalPayout = debt.principal + debt.accumulatedYield;
         if (totalPayout == 0 && borrowedAmount > 0) totalPayout = borrowedAmount;
-        uint256 liqDebt = FullMath.mulDiv(totalPayout, liquidationBps, 10000);
+
+        uint256 liqReward = (totalSource * LIQUIDATION_REWARD_BPS) / 10000;
+        uint256 liqDebt = totalSource - liqReward;
+        if (liqDebt > totalPayout) liqDebt = totalPayout;
         if (liqDebt > borrowedAmount) liqDebt = borrowedAmount;
+        uint256 afterSolver = totalSource - liqDebt;
+        if (afterSolver < liqReward) afterSolver = liqReward;
 
-        uint256 afterSolver = totalSource >= liqDebt ? totalSource - liqDebt : 0;
-        uint256 liqReward = (afterSolver * LIQUIDATION_REWARD_BPS) / 10000;
-
-        // [AUDIT CRIT-04] The surviving position must clear the maintenance
-        // threshold. Leaving a still-liquidatable remainder lets any keeper
-        // repeat small slices indefinitely, skimming the cover bonus + reward
-        // each round until the stake is dust. Revert instead, so an underwater
-        // position can only be settled by a FULL liquidation (100% of the debt
-        // repaid in one pass). NOTE: the check runs AFTER the unwind swap but is
-        // still atomic — a revert rolls the whole transaction back untouched.
-        //
-        // [AUDIT F-05] Values go through `_usdOrCache`: this gate already ran
-        // `_isLiquidatable` (which tolerates a feed outage by using the cached
-        // mark), so a fresh live read here must not be able to re-break
-        // liquidation liveness.
-        //
-        // [AUDIT N-02] Value the survivor's REAL holdings (`remainingCollateral`,
-        // computed above), not the stale book. The band has already been fully
-        // removed and its proceeds distributed, so the surviving position holds
-        // only the remaining collateral currency.
+        // [AUDIT S12-07] The survivor must no longer be liquidatable. This is now
+        // satisfiable (see above) and still prevents a keeper from drip-slicing:
+        // once a partial succeeds the position is healthy, so a second partial is
+        // rejected by the `_isLiquidatable` pre-check at the top.
+        // [AUDIT F-05] `_usdOrCache` tolerates a feed outage using the cached mark,
+        // so this fresh read cannot re-break liquidation liveness.
+        // [AUDIT N-02] Value the survivor's REAL holdings (`remainingCollateral`),
+        // not the stale book.
         if (unwindAmount < collateralAmount) {
             uint256 remainingDebt = borrowedAmount > liqDebt ? borrowedAmount - liqDebt : 0;
             (uint256 remCollUsd, bool remCollCached) =
@@ -212,7 +220,6 @@ contract EswapMarginHookLogic3 is BaseHook, EswapMarginHookLogicStorage {
                 revert PartialLiquidationLeavesUnhealthyPosition();
             }
         }
-
         _settlePartial(
             poolId,
             trader,

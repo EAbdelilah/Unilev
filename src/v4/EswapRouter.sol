@@ -35,7 +35,10 @@ interface IEswapHook {
         Currency boughtCurrency,
         uint256 boughtAmount
     ) external;
-    function standardPoolKeys(PoolId poolId) external view returns (Currency, Currency, uint24, int24, address);
+    // The hook's auto-generated getter returns the five struct members; a static
+    // struct return encodes to exactly the same five ABI words, so declaring the
+    // struct here keeps call sites compact (see `_requireRegisteredStandardPool`).
+    function standardPoolKeys(PoolId poolId) external view returns (PoolKey memory);
     function clearJITDelta(Currency token, address to, uint256 amount) external;
 }
 
@@ -322,9 +325,17 @@ contract EswapRouter is
     /// @dev Owner-sets the companion contract address. The ext is deployed AFTER
     ///      the router (its constructor pins this router's domain), so it cannot
     ///      be wired in the constructor.
+    ///      [AUDIT S12-06] ONE-SHOT: `extTriggerClose` lets the ext re-enter the
+    ///      trader-only CLOSE path (the hook sees `msg.sender == router`), so a
+    ///      repointable ext would let a compromised owner key or a buggy/upgraded
+    ///      ext force-close ANY position at any execution price. The slot can only
+    ///      ever be written once and a zero address is rejected, so the trust
+    ///      boundary is fixed at deployment and cannot be moved afterwards.
     address public routerExt;
 
     function setRouterExt(address _ext) external onlyOwner {
+        if (_ext == address(0)) revert RouterExtZero();
+        if (routerExt != address(0)) revert RouterExtAlreadySet();
         routerExt = _ext;
         emit RouterExtSet(_ext);
     }
@@ -396,6 +407,13 @@ contract EswapRouter is
     // delta in both callbacks. Zero disables it (aggregator/intent flows rely on
     // their own fill-time slippage checks against the router quote).
     error SwapOutputBelowMinimum(uint256 outputAmount, uint256 minAmountOut);
+    // [AUDIT S12-03] The deep-fill venue must be exactly the pool governance
+    // registered for this hook pool; otherwise the oracle breaker validates a
+    // different pool than the one the swap actually executes on.
+    error StandardPoolKeyMismatch();
+    // A caller-supplied hook on the deep-fill venue would put arbitrary code in
+    // the swap path and could manipulate the deltas the router settles.
+    error StandardPoolMustBeHookless();
     error AggregatorNotAllowed(address exchangeProxy);
     error AggregatorNativeLegUnsupported();
     error AggregatorRouteMismatch();
@@ -655,14 +673,16 @@ contract EswapRouter is
         returns (bool)
     {
         if (expectedSigner == address(0)) return false;
-        // Smart contract wallet: delegate to its ERC-1271 validator.
-        if (expectedSigner.code.length > 0) {
-            return SignatureChecker.isValidSignatureNow(expectedSigner, digest, signature);
-        }
-        // EOA: strict ECDSA recovery (low-s canonical form enforced by OZ's
-        // tryRecover, which returns address(0) on any malformed/malleable input).
+        // [AUDIT S12-14] Try canonical ECDSA recovery FIRST. EIP-7702-delegated
+        // EOAs carry a 23-byte `0xef0100 || target` designator (`code.length > 0`)
+        // while still signing with their original private key; branching on code
+        // length first routed them to ERC-1271 and rejected their valid ECDSA
+        // signatures. Falling back to ERC-1271 only when ECDSA does not match
+        // preserves smart-wallet support without breaking delegated EOAs.
         (address recovered, ECDSA.RecoverError err,) = ECDSA.tryRecover(digest, signature);
-        return err == ECDSA.RecoverError.NoError && recovered == expectedSigner;
+        if (err == ECDSA.RecoverError.NoError && recovered == expectedSigner) return true;
+        return expectedSigner.code.length > 0
+            && SignatureChecker.isValidERC1271SignatureNow(expectedSigner, digest, signature);
     }
 
     /**
@@ -674,6 +694,10 @@ contract EswapRouter is
     error HookMismatch();
     error TrustedHookAlreadySet();
     error TrustedHookZero();
+    // [AUDIT S12-06] The companion ext is the ONLY address allowed to re-enter
+    // the trader-only CLOSE path, so it must be set exactly once and never zero.
+    error RouterExtZero();
+    error RouterExtAlreadySet();
 
     /// @dev The hook address in calldata must be the pool's own hook. Otherwise
     ///      a caller could route a privileged hook call to an arbitrary contract.
@@ -688,6 +712,28 @@ contract EswapRouter is
     function _requireTrustedHook(PoolKey memory key) internal view {
         address hook = trustedHook;
         if (hook == address(0) || key.hooks != hook) revert HookMismatch();
+    }
+
+    /// @dev [AUDIT S12-03] Bind the caller-supplied deep-fill venue to the pool
+    ///      governance registered for this hook pool. The hook's oracle breaker
+    ///      (`_checkV4SpotAgainstV3Twap`) reads `standardPoolKeys[key.toId()]`,
+    ///      so without this check a solver could execute on ANY hookless pool
+    ///      with the same currencies while the breaker validated the registered
+    ///      one — e.g. a thin pool it manipulates, or a fee tier with no depth.
+    ///      When no venue is registered the hook is in accounting-only mode and
+    ///      the breaker intentionally skips the spot check; we preserve that
+    ///      behaviour (there is no registered key to compare against).
+    ///      NOTE: shape matters here. `EswapRouter` sits ~200 bytes under the
+    ///      EIP-170 ceiling, so the venue is read as a single `PoolKey` (the
+    ///      hook's five-word getter encodes identically) and compared with one
+    ///      keccak instead of five field comparisons.
+    function _requireRegisteredStandardPool(PoolKey memory key, PoolKey memory standardPoolKey) internal view {
+        // A failed read bubbles up and reverts: an unreadable registry must not
+        // become an open venue (the trusted hook always answers).
+        PoolKey memory reg = IEswapHook(key.hooks).standardPoolKeys(key.toId());
+        // Accounting-only pool: no execution venue registered.
+        if (Currency.unwrap(reg.currency0) == address(0) && Currency.unwrap(reg.currency1) == address(0)) return;
+        if (keccak256(abi.encode(reg)) != keccak256(abi.encode(standardPoolKey))) revert StandardPoolKeyMismatch();
     }
 
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
@@ -1031,13 +1077,15 @@ contract EswapRouter is
         // [AUDIT C-01] The deep-fill venue must be a genuinely hookless pool:
         // a caller-supplied hook on the standard key would put arbitrary code in
         // the swap path and could manipulate the deltas the router settles.
-        require(params.standardPoolKey.hooks == address(0), "Standard pool must be hookless");
+        if (params.standardPoolKey.hooks != address(0)) revert StandardPoolMustBeHookless();
         // The deep-fill venue must trade the exact same token pair as the hook pool.
         require(
             Currency.unwrap(params.standardPoolKey.currency0) == Currency.unwrap(params.key.currency0)
                 && Currency.unwrap(params.standardPoolKey.currency1) == Currency.unwrap(params.key.currency1),
             "Standard pool currency mismatch"
         );
+        // [AUDIT S12-03] Execute on the venue the hook's oracle breaker checks.
+        _requireRegisteredStandardPool(params.key, params.standardPoolKey);
 
         Currency input = params.zeroForOne ? params.key.currency0 : params.key.currency1;
         Currency output = params.zeroForOne ? params.key.currency1 : params.key.currency0;
@@ -1249,7 +1297,7 @@ contract EswapRouter is
 
         // [AUDIT C-01] A caller-supplied hook on the close/standard key is never
         // legitimate: it would put arbitrary code in the unwind path.
-        require(params.standardPoolKey.hooks == address(0), "Standard pool must be hookless");
+        if (params.standardPoolKey.hooks != address(0)) revert StandardPoolMustBeHookless();
         // The aggregator route must cover the exact same token pair as the hook
         // pool and its close venue — the unwind swaps use these same currencies.
         require(
@@ -1257,6 +1305,8 @@ contract EswapRouter is
                 && Currency.unwrap(params.standardPoolKey.currency1) == Currency.unwrap(params.key.currency1),
             "Standard pool currency mismatch"
         );
+        // [AUDIT S12-03] Execute on the venue the hook's oracle breaker checks.
+        _requireRegisteredStandardPool(params.key, params.standardPoolKey);
 
         Currency input = params.zeroForOne ? params.key.currency0 : params.key.currency1;
         Currency output = params.zeroForOne ? params.key.currency1 : params.key.currency0;
@@ -1522,12 +1572,8 @@ contract EswapRouter is
         // Prefer the standard (deep-fill) pool's price: in multi-pool mode that is
         // where the physical swap executes, so quoting it keeps parity.
         PoolKey memory execKey = key;
-        try IEswapHook(key.hooks).standardPoolKeys(key.toId()) returns (
-            Currency sc0, Currency sc1, uint24 sf, int24 sts, address sh
-        ) {
-            if (Currency.unwrap(sc0) != address(0)) {
-                execKey = PoolKey({currency0: sc0, currency1: sc1, fee: sf, tickSpacing: sts, hooks: sh});
-            }
+        try IEswapHook(key.hooks).standardPoolKeys(key.toId()) returns (PoolKey memory reg) {
+            if (Currency.unwrap(reg.currency0) != address(0)) execKey = reg;
         } catch {}
 
         // Fetch slot0 price of the execution pool

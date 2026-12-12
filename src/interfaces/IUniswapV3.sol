@@ -48,6 +48,17 @@ interface IUniswapV3Pool {
         view
         returns (int56[] memory tickCumulatives, uint160[] memory secondsPerLiquidityCumulativeX128s);
 
+    /// @notice The pool's oracle ring buffer. `observations(i)` is the timestamped
+    ///         snapshot whose index `slot0().observationIndex` points at the newest
+    ///         written one.
+    /// @dev The TWAP adapters read `observations(slot0().observationIndex).blockTimestamp`
+    ///      to report the TRUE age of the last price-moving write instead of
+    ///      fabricating `block.timestamp` (see `UsdcTwapFeed` / `EthTwapFeed`).
+    function observations(uint256 index)
+        external
+        view
+        returns (uint32 blockTimestamp, int56 tickCumulative, uint160 secondsPerLiquidityCumulativeX128, bool initialized);
+
     /// @notice The 0th storage slot in the pool stores many values, and is exposed as a single method
     /// @return sqrtPriceX96 The current price of the pool as a sqrt(token1/token0) Q64.96 value
     /// @return tick The current tick of the pool
