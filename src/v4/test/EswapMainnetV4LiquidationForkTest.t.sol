@@ -27,7 +27,7 @@ import {EswapHookDeployLib} from "./EswapHookDeployLib.sol";
 
 /// @dev Production-faithful oracle mock for CROSS-DECIMAL pairs. Mirrors
 ///      PriceFeedL1.getPriceFeed semantics: ONE human-scaled map
-///      (USD_18dec per WHOLE token) feeds both consumers â€”
+///      (USD_18dec per WHOLE token) feeds both consumers —
 ///      getTwapPrice returns it raw, getAmountInUsd decimal-normalizes the
 ///      amount so WETH(18) and USDC(6) valuations land on one USD scale.
 ///      (The shared BaseV4Test PriceFeedMock skips normalization, which only
@@ -518,7 +518,7 @@ console2.log(
         );
     }
 
-    /// @notice SCENARIO B: genuine adverse REAL-price move â€” WETH sold into
+    /// @notice SCENARIO B: genuine adverse REAL-price move — WETH sold into
     ///         the live deep pool (real fees, real impact, WETH gets cheaper,
     ///         tick rises), THEN the oracle crash + liquidation completes the
     ///         forced unwind against the worsened venue price.
@@ -647,7 +647,7 @@ _assertLiquidatedCleanly(
         revert("failed to reach consumption target");
     }
 
-/// @notice SCENARIO C: stuck-window regression â€” a FAVORABLE move sweeps
+/// @notice SCENARIO C: stuck-window regression — a FAVORABLE move sweeps
     ///         part of the collateral band in-range; permissionless rebalance
     ///         must stay inert below the trigger, then re-center above it, and
     ///         the resulting state must still liquidate cleanly end-to-end.

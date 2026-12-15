@@ -160,7 +160,7 @@ contract EswapInsuranceStressTest is BaseV4Test {
     }
 
     // ------------------------------------------------------------------
-    // Scenario B: cascaded crash Ã¢â‚¬â€ N correlated 5x positions hit by a
+    // Scenario B: cascaded crash — N correlated 5x positions hit by a
     // simultaneous 50% gap. Proves: exact-minimum seed keeps EVERY
     // liquidation live (draining to dust), while one wei less strands the
     // final bag behind InsufficientInsuranceFundForShortfall.
