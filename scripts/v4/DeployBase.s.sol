@@ -355,16 +355,15 @@ contract DeployBase is Script {
             defaultMaxLeverage: 5,
             requireTwapOracle: vm.envOr("REQUIRE_TWAP_ORACLE", false)
         }));
-        hook.setTokenDecimals(WETH, 18);
-        hook.setTokenDecimals(USDC, 6);
-
         hook.setRouterAndMinCollateralUsd(
             address(router),
             vm.envOr("MIN_COLLATERAL_USD", uint256(50000000000000000))
         );
 
         if (vm.envOr("LIQUIDATOR_INCENTIVE_BPS", uint256(0)) > 0) {
-            hook.setLiquidatorIncentiveBps(vm.envOr("LIQUIDATOR_INCENTIVE_BPS", uint256(0)));
+            EswapMarginHookLogic(payable(address(hook))).setLiquidatorIncentiveBps(
+                vm.envOr("LIQUIDATOR_INCENTIVE_BPS", uint256(0))
+            );
         }
 
         // --- Initialize the ONLY pool: WETH / USDC (currency0 = WETH) ---
@@ -395,11 +394,9 @@ contract DeployBase is Script {
         );
 
         PoolId poolId = key.toId();
-        hook.setAuthorizedPool(poolId, true);
         // WETH is base currency: long WETH buys WETH (isLong = true) and borrows
-        // USDC; short sells WETH for USDC.
-        hook.setBaseCurrency(poolId, Currency.wrap(WETH));
-
+        // USDC; short sells WETH for USDC. registerTradingPair authorizes the pool,
+        // pins the standard pool, sets the base currency, and records token decimals.
         PoolKey memory standardKey = PoolKey({
             currency0: key.currency0,
             currency1: key.currency1,
@@ -407,14 +404,14 @@ contract DeployBase is Script {
             tickSpacing: 10,
             hooks: address(0)
         });
-        hook.setStandardPoolKey(poolId, standardKey);
+        hook.registerTradingPair(key, standardKey, Currency.wrap(WETH), 18, 6);
 
-        hook.setOpenInterestCaps(
+        EswapMarginHookLogic(payable(address(hook))).setOpenInterestCaps(
             vm.envOr("MAX_SINGLE_OI_BPS", uint256(200)),
             vm.envOr("MAX_TOTAL_OI_BPS", uint256(1500)),
             vm.envOr("OI_CAP_TVL_FLOOR_USD", uint256(100_000 ether))
         );
-        hook.setBandConsumptionTriggerBps(vm.envOr("BAND_CONSUMPTION_TRIGGER_BPS", uint256(2500)));
+        EswapMarginHookLogic(payable(address(hook))).setBandConsumptionTriggerBps(vm.envOr("BAND_CONSUMPTION_TRIGGER_BPS", uint256(2500)));
 
         _whitelistAggregators(router, "Enso", "AGG_ENSO_PROXY_ADDRESS");
         _whitelistAggregators(router, "Odos", "AGG_ODOS_PROXY_ADDRESS");
@@ -530,27 +527,13 @@ contract DeployBase is Script {
     }
 
     function _maybeDeployUniswapXSettlement(EswapRouter router) internal {
-        address reactor = vm.envOr("UNISWAPX_REACTOR_ADDRESS", address(0));
-        address input = vm.envOr("UNISWAPX_SETTLEMENT_INPUT_TOKEN", address(0));
-        address output = vm.envOr("UNISWAPX_SETTLEMENT_OUTPUT_TOKEN", address(0));
-        uint256 maxFill = vm.envOr("UNISWAPX_SETTLEMENT_MAX_FILL", uint256(0));
-
-        if (reactor == address(0) || input == address(0) || output == address(0) || maxFill == 0) {
-            console.log("  [PENDING] UniswapX settlement (reactor/input/output/maxFill incomplete)");
+        if (!vm.envOr("DEPLOY_UNISWAPX_SETTLEMENT", false)) {
+            console.log("  [PENDING] UniswapX settlement (DEPLOY_UNISWAPX_SETTLEMENT unset)");
             return;
         }
 
-        EswapUniswapXSettlement settler =
-            new EswapUniswapXSettlement(IReactor(reactor), IERC20(input), IERC20(output), maxFill);
+        EswapUniswapXSettlement settler = new EswapUniswapXSettlement(router);
 
-        address operator = vm.envOr("SETTLEMENT_OPERATOR_ADDRESS", address(0));
-        if (operator != address(0)) {
-            EswapSettlementOps(address(settler)).setOperator(operator);
-        }
-        address recipient = vm.envOr("UNISWAPX_SETTLEMENT_RECIPIENT", address(0));
-        if (recipient != address(0)) {
-            EswapSettlementOps(address(settler)).setPendingRecipient(recipient);
-        }
         if (!router.registeredSolvers(address(settler))) {
             router.setSolverWhitelist(address(settler), true);
         }
@@ -558,25 +541,13 @@ contract DeployBase is Script {
     }
 
     function _maybeDeployOneInchFusionSettlement(EswapRouter router) internal {
-        address lop = vm.envOr("ONEINCH_FUSION_LOP_ADDRESS", address(0));
-        address makerAsset = vm.envOr("ONEINCH_FUSION_MAKER_ASSET", address(0));
-        address takerAsset = vm.envOr("ONEINCH_FUSION_TAKER_ASSET", address(0));
-        uint256 maxMaking = vm.envOr("ONEINCH_FUSION_MAX_FILL", uint256(0));
-        uint256 maxTaking = vm.envOr("ONEINCH_FUSION_MAX_TAKING", maxMaking);
-
-        if (lop == address(0) || makerAsset == address(0) || takerAsset == address(0) || maxMaking == 0) {
-            console.log("  [PENDING] 1inch Fusion settlement (lop/maker/taker/maxMaking incomplete)");
+        if (!vm.envOr("DEPLOY_ONEINCH_FUSION_SETTLEMENT", false)) {
+            console.log("  [PENDING] 1inch Fusion settlement (DEPLOY_ONEINCH_FUSION_SETTLEMENT unset)");
             return;
         }
 
-        EswapOneInchFusionSettlement settler = new EswapOneInchFusionSettlement(
-            IOrderMixin(lop), IERC20(makerAsset), IERC20(takerAsset), maxMaking, maxTaking
-        );
+        EswapOneInchFusionSettlement settler = new EswapOneInchFusionSettlement(router);
 
-        address operator = vm.envOr("SETTLEMENT_OPERATOR_ADDRESS", address(0));
-        if (operator != address(0)) {
-            EswapSettlementOps(address(settler)).setOperator(operator);
-        }
         if (!router.registeredSolvers(address(settler))) {
             router.setSolverWhitelist(address(settler), true);
         }

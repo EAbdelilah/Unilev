@@ -28,7 +28,7 @@ contract CloseLivePosition is Script {
 
         uint256 usdcBefore = IERC20(usdc).balanceOf(trader);
 
-        EswapRouter router = EswapRouter(routerAddr);
+        EswapRouter router = EswapRouter(payable(routerAddr));
         PoolKey memory key = PoolKey({
             currency0: Currency.wrap(usdc),
             currency1: Currency.wrap(WETH),

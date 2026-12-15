@@ -223,9 +223,6 @@ contract DeployEthSepoliaFull is Script {
                 defaultMaxLeverage: 5,
                 requireTwapOracle: false // TWAP-only oracle; no Chainlink feeds on Sepolia
             }));
-            hook.setTokenDecimals(WETH, 18);
-            hook.setTokenDecimals(USDC, 6);
-
             // 6. Initialize the WETH/USDC pools (0.30% hook accounting pool and
             //    0.05% standard fill venue). USDC (0x1c7D..) sorts below WETH
             //    (0x7b79..), so currency0=USDC, currency1=WETH. Both
@@ -261,16 +258,21 @@ contract DeployEthSepoliaFull is Script {
             if (stdSqrt == 0) {
                 pm.initialize(stdRealKey, sqrtPriceX96);
             }
-            PoolId poolId = key.toId();
-            hook.setAuthorizedPool(poolId, true);
-            hook.setBaseCurrency(poolId, Currency.wrap(WETH)); // anchor isLong to WETH
-            hook.setStandardPoolKey(poolId, PoolKey({
-                currency0: key.currency0,
-                currency1: key.currency1,
-                fee: 500,
-                tickSpacing: 60,
-                hooks: address(0)
-            }));
+            // registerTradingPair authorizes the pool, anchors isLong to WETH,
+            // pins the standard pool, and records token decimals (USDC=6, WETH=18).
+            hook.registerTradingPair(
+                key,
+                PoolKey({
+                    currency0: key.currency0,
+                    currency1: key.currency1,
+                    fee: 500,
+                    tickSpacing: 60,
+                    hooks: address(0)
+                }),
+                Currency.wrap(WETH),
+                6,
+                18
+            );
             console.log("Pool: WETH/USDC hook 3000/60, standard 500/60");
         }
 
