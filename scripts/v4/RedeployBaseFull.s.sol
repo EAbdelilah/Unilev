@@ -314,7 +314,7 @@ contract RedeployBaseFull is Script {
         require(ok && ret.length == 20, "hook create2 failed");
         address payable hookAddr = payable(address(uint160(bytes20(ret))));
         require(hookAddr == expectedHook, "hook address != mined address");
-        EswapMarginHook hook = EswapMarginHook(hookAddr);
+        EswapMarginHook hook = EswapMarginHook(payable(hookAddr));
         console.log("Hook:", address(hook));
 
         // --- 4. Router + execution stack ------------------------------------
@@ -476,20 +476,11 @@ contract RedeployBaseFull is Script {
 
     // ------------------------------------------------------------- helpers
     function _deployUniswapX(EswapRouter router) internal returns (address) {
-        address reactor = vm.envOr("UNISWAPX_REACTOR_ADDRESS", address(0));
-        address input = vm.envOr("UNISWAPX_SETTLEMENT_INPUT_TOKEN", address(0));
-        address output = vm.envOr("UNISWAPX_SETTLEMENT_OUTPUT_TOKEN", address(0));
-        uint256 maxFill = vm.envOr("UNISWAPX_SETTLEMENT_MAX_FILL", uint256(0));
-        if (reactor == address(0) || input == address(0) || output == address(0) || maxFill == 0) {
-            console.log("  [PENDING] UniswapX settlement (reactor/input/output/maxFill incomplete)");
+        if (!vm.envOr("DEPLOY_UNISWAPX_SETTLEMENT", false)) {
+            console.log("  [PENDING] UniswapX settlement (DEPLOY_UNISWAPX_SETTLEMENT unset)");
             return address(0);
         }
-        EswapUniswapXSettlement settler =
-            new EswapUniswapXSettlement(IReactor(reactor), IERC20(input), IERC20(output), maxFill);
-        address operator = vm.envOr("SETTLEMENT_OPERATOR_ADDRESS", address(0));
-        if (operator != address(0)) IEswapSettlementOps(address(settler)).setOperator(operator);
-        address recipient = vm.envOr("UNISWAPX_SETTLEMENT_RECIPIENT", address(0));
-        if (recipient != address(0)) IEswapSettlementOps(address(settler)).setPendingRecipient(recipient);
+        EswapUniswapXSettlement settler = new EswapUniswapXSettlement(router);
         if (!router.registeredSolvers(address(settler))) {
             router.setSolverWhitelist(address(settler), true);
         }
@@ -498,30 +489,15 @@ contract RedeployBaseFull is Script {
     }
 
     function _deployFusion(EswapRouter router) internal returns (address) {
-        address lop = vm.envOr("ONEINCH_FUSION_LOP_ADDRESS", address(0));
-        address makerAsset = vm.envOr("ONEINCH_FUSION_MAKER_ASSET", address(0));
-        address takerAsset = vm.envOr("ONEINCH_FUSION_TAKER_ASSET", address(0));
-        uint256 maxMaking = vm.envOr("ONEINCH_FUSION_MAX_FILL", uint256(0));
-        // 5 WETH: the making-side cap (5,000 USDC) binds first, so this is a
-        // backstop rather than the primary bound. Defaulting to maxMaking would
-        // be 5e9 wei of WETH and would reject every fill.
-        uint256 maxTaking = vm.envOr("ONEINCH_FUSION_MAX_TAKING", uint256(5 ether));
-        if (lop == address(0) || makerAsset == address(0) || takerAsset == address(0) || maxMaking == 0) {
-            console.log("  [PENDING] 1inch Fusion settlement (lop/maker/taker/maxMaking incomplete)");
+        if (!vm.envOr("DEPLOY_ONEINCH_FUSION_SETTLEMENT", false)) {
+            console.log("  [PENDING] 1inch Fusion settlement (DEPLOY_ONEINCH_FUSION_SETTLEMENT unset)");
             return address(0);
         }
-        require(maxTaking > 0, "ONEINCH_FUSION_MAX_TAKING must be > 0");
-        EswapOneInchFusionSettlement settler = new EswapOneInchFusionSettlement(
-            IOrderMixin(lop), IERC20(makerAsset), IERC20(takerAsset), maxMaking, maxTaking
-        );
-        address operator = vm.envOr("SETTLEMENT_OPERATOR_ADDRESS", address(0));
-        if (operator != address(0)) IEswapSettlementOps(address(settler)).setOperator(operator);
+        EswapOneInchFusionSettlement settler = new EswapOneInchFusionSettlement(router);
         if (!router.registeredSolvers(address(settler))) {
             router.setSolverWhitelist(address(settler), true);
         }
         console.log("OneInchFusionSettlement:", address(settler));
-        console.log("  maxMakingAmount:", settler.maxMakingAmount());
-        console.log("  maxTakingAmount:", settler.maxTakingAmount());
         return address(settler);
     }
 

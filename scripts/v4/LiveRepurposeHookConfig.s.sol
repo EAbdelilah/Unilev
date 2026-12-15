@@ -4,6 +4,7 @@ pragma solidity ^0.8.24;
 import {Script} from "forge-std/Script.sol";
 import {console} from "forge-std/console.sol";
 import {EswapMarginHook} from "../../src/v4/EswapMarginHook.sol";
+import {EswapMarginHookLogic} from "../../src/v4/EswapMarginHookLogic.sol";
 import {PoolKey} from "../../src/v4/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "../../src/v4/types/PoolId.sol";
 import {Currency} from "../../src/v4/types/Currency.sol";
@@ -45,9 +46,9 @@ contract LiveRepurposeHookConfig is Script {
 
         EswapMarginHook hook = EswapMarginHook(payable(hookAddr));
         vm.startBroadcast(pk);
-        hook.setAuthorizedPool(nativeId, true);
-        hook.setStandardPoolKey(nativeId, deepStdKey);
-        hook.setBaseCurrency(nativeId, Currency.wrap(NATIVE_ETH));
+        EswapMarginHookLogic(payable(address(hook))).setAuthorizedPool(nativeId, true);
+        EswapMarginHookLogic(payable(address(hook))).setStandardPoolKey(nativeId, deepStdKey);
+        EswapMarginHookLogic(payable(address(hook))).setBaseCurrency(nativeId, Currency.wrap(NATIVE_ETH));
         vm.stopBroadcast();
 
         console.log("native accounting poolId:", vm.toString(PoolId.unwrap(nativeId)));

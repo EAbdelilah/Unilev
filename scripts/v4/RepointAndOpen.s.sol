@@ -4,6 +4,7 @@ pragma solidity ^0.8.24;
 import {Script} from "forge-std/Script.sol";
 import {console} from "forge-std/console.sol";
 import {EswapMarginHook} from "../../src/v4/EswapMarginHook.sol";
+import {EswapMarginHookLogic} from "../../src/v4/EswapMarginHookLogic.sol";
 import {EswapRouter} from "../../src/v4/EswapRouter.sol";
 import {PoolKey} from "../../src/v4/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "../../src/v4/types/PoolId.sol";
@@ -30,7 +31,7 @@ contract RepointAndOpen is Script {
         address usdc = vm.envAddress("USDC_ADDRESS");
         uint256 marginUsdc = vm.envOr("MARGIN_USDC", uint256(100000));
 
-        EswapRouter router = EswapRouter(routerAddr);
+        EswapRouter router = EswapRouter(payable(routerAddr));
         EswapMarginHook hook = EswapMarginHook(payable(hookAddr));
 
         PoolKey memory key = PoolKey({
@@ -64,7 +65,7 @@ contract RepointAndOpen is Script {
             tickSpacing: 60,
             hooks: address(0)
         });
-        hook.setStandardPoolKey(poolId, standardKey);
+        EswapMarginHookLogic(payable(address(hook))).setStandardPoolKey(poolId, standardKey);
         console.log("standardPoolKey set to fee-500 for USDC/WETH");
 
         // 3. Open a fresh LONG on the deep fee-500 venue.

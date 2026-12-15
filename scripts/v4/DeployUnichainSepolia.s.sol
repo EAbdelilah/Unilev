@@ -132,7 +132,7 @@ contract DeployUnichainSepolia is Script {
         }
         require(hookAddr != address(0), "hook create2 failed");
         require(hookAddr.code.length > 0, "hook not deployed");
-        EswapMarginHook hook = EswapMarginHook(hookAddr);
+        EswapMarginHook hook = EswapMarginHook(payable(hookAddr));
         console.log("Hook deployed at:", address(hook));
 
         // 5. Deploy router
@@ -167,8 +167,8 @@ contract DeployUnichainSepolia is Script {
         }));
         // Configure token decimals so the V4-spot vs V3-TWAP circuit breaker can
         // compare like-for-like prices (USDC has 6 decimals, WETH defaults to 18).
-        hook.setTokenDecimals(WETH, 18);
-        hook.setTokenDecimals(USDC, 6);
+        EswapMarginHookLogic(payable(address(hook))).setTokenDecimals(WETH, 18);
+        EswapMarginHookLogic(payable(address(hook))).setTokenDecimals(USDC, 6);
 
         // 8. Initialize the WETH/USDC pool (0.30% fee).
         //    Uniswap V4 orders currencies ascending by address: on Unichain Sepolia
@@ -201,8 +201,8 @@ contract DeployUnichainSepolia is Script {
 
         // 9. Authorize the pool and anchor isLong to WETH (base token)
         PoolId poolId = key.toId();
-        hook.setAuthorizedPool(poolId, true);
-        hook.setBaseCurrency(poolId, Currency.wrap(WETH));
+        EswapMarginHookLogic(payable(address(hook))).setAuthorizedPool(poolId, true);
+        EswapMarginHookLogic(payable(address(hook))).setBaseCurrency(poolId, Currency.wrap(WETH));
 
         // [FIX M-3] Pin the standard (physical-execution) pool for the hook pool so
         // close/liquidation unwind swaps route through deep standard liquidity instead
@@ -216,7 +216,7 @@ contract DeployUnichainSepolia is Script {
             tickSpacing: 60,
             hooks: address(0)
         });
-        hook.setStandardPoolKey(poolId, standardKey);
+        EswapMarginHookLogic(payable(address(hook))).setStandardPoolKey(poolId, standardKey);
 
         vm.stopBroadcast();
 

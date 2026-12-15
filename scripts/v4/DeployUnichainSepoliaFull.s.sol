@@ -249,8 +249,8 @@ contract DeployUnichainSepoliaFull is Script {
                 defaultMaxLeverage: 5,
                 requireTwapOracle: false // TWAP-only oracle; no Chainlink feeds on Sepolia
             }));
-            hook.setTokenDecimals(WETH, 18);
-            hook.setTokenDecimals(USDC, 6);
+            EswapMarginHookLogic(payable(address(hook))).setTokenDecimals(WETH, 18);
+            EswapMarginHookLogic(payable(address(hook))).setTokenDecimals(USDC, 6);
 
             // 6. Initialize the WETH/USDC pools (0.30% hook accounting pool and
             //    0.05% standard fill venue). USDC (0x31d0..) sorts below WETH
@@ -297,9 +297,9 @@ contract DeployUnichainSepoliaFull is Script {
                 pm.initialize(stdRealKey, sqrtPriceX96);
             }
             PoolId poolId = key.toId();
-            hook.setAuthorizedPool(poolId, true);
-            hook.setBaseCurrency(poolId, Currency.wrap(WETH)); // anchor isLong to WETH
-            hook.setStandardPoolKey(poolId, PoolKey({
+            EswapMarginHookLogic(payable(address(hook))).setAuthorizedPool(poolId, true);
+            EswapMarginHookLogic(payable(address(hook))).setBaseCurrency(poolId, Currency.wrap(WETH)); // anchor isLong to WETH
+            EswapMarginHookLogic(payable(address(hook))).setStandardPoolKey(poolId, PoolKey({
                 currency0: key.currency0,
                 currency1: key.currency1,
                 fee: 500,
@@ -476,26 +476,15 @@ contract DeployUnichainSepoliaFull is Script {
         console.log(string.concat("  [ROUTABLE] ", label, " ", vm.toString(proxy)));
     }
 
-    /// @dev Deploys + whitelists the UniswapX settler, but only when the reactor
-    ///      AND both tokens are supplied. All four slots must be present: a
-    ///      settler with a zero input or output token would accept orders it can
-    ///      never deliver, and the reactor approval is capped per fill.
+    /// @dev Deploys + whitelists the UniswapX settler only when explicitly enabled.
+    ///      Fill parameters (reactor, tokens, caps) are per-fill in the current API.
     function _maybeDeployUniswapXSettlement(EswapRouter router) internal {
-        address reactor = vm.envOr("UNISWAPX_REACTOR_ADDRESS", address(0));
-        address input = vm.envOr("UNISWAPX_SETTLEMENT_INPUT_TOKEN", address(0));
-        address output = vm.envOr("UNISWAPX_SETTLEMENT_OUTPUT_TOKEN", address(0));
-        uint256 maxFill = vm.envOr("UNISWAPX_SETTLEMENT_MAX_FILL", uint256(0));
-
-        if (reactor == address(0) || input == address(0) || output == address(0) || maxFill == 0) {
-            console.log("  [PENDING] UniswapX settlement (reactor/input/output/maxFill incomplete)");
+        if (!vm.envOr("DEPLOY_UNISWAPX_SETTLEMENT", false)) {
+            console.log("  [PENDING] UniswapX settlement (DEPLOY_UNISWAPX_SETTLEMENT unset)");
             return;
         }
 
-        EswapUniswapXSettlement settler =
-            new EswapUniswapXSettlement(IReactor(reactor), IERC20(input), IERC20(output), maxFill);
-
-        _configureSettlerOperator(address(settler));
-        _configureUniswapXRecipient(address(settler));
+        EswapUniswapXSettlement settler = new EswapUniswapXSettlement(router);
 
         if (!router.registeredSolvers(address(settler))) {
             router.setSolverWhitelist(address(settler), true);
@@ -503,56 +492,14 @@ contract DeployUnichainSepoliaFull is Script {
         console.log(string.concat("  [SETTLER] UniswapX ", vm.toString(address(settler))));
     }
 
-    /// @dev Both settlers default `operator` to their deployer. Under
-    ///      vm.broadcast that is the broadcasting EOA, which is usually correct,
-    ///      but leaving it implicit hides a permanently unusable settler if the
-    ///      caller ever deploys from a contract. SETTLEMENT_OPERATOR_ADDRESS
-    ///      makes it explicit; when unset the constructor default is kept and
-    ///      reported so the operator is never a silent guess.
-    function _configureSettlerOperator(address settler) internal {
-        address operator = vm.envOr("SETTLEMENT_OPERATOR_ADDRESS", address(0));
-        if (operator != address(0)) {
-            EswapSettlementOps(settler).setOperator(operator);
-            console.log(string.concat("  [SETTLER] operator -> ", vm.toString(operator)));
-        } else {
-            console.log(string.concat("  [SETTLER] operator -> deployer (set SETTLEMENT_OPERATOR_ADDRESS to override)"));
-        }
-    }
-
-    /// @dev validate() requires output.recipient == pendingRecipient, so an unset
-    ///      pendingRecipient makes every order revert UnauthorizedRecipient. Set
-    ///      UNISWAPX_SETTLEMENT_RECIPIENT to the address that should receive fills.
-    function _configureUniswapXRecipient(address settler) internal {
-        address recipient = vm.envOr("UNISWAPX_SETTLEMENT_RECIPIENT", address(0));
-        if (recipient != address(0)) {
-            EswapSettlementOps(settler).setPendingRecipient(recipient);
-            console.log(string.concat("  [SETTLER] uniswapx recipient -> ", vm.toString(recipient)));
-        } else {
-            console.log("  [SETTLER] uniswapx recipient UNSET (set UNISWAPX_SETTLEMENT_RECIPIENT or validate() reverts)");
-        }
-    }
-
-    /// @dev Deploys + whitelists the 1inch classic Fusion settler, but only when
-    ///      the LOP and both tokens are supplied. maxMaking bounds the order's
-    ///      makingAmount, maxTaking bounds the taker side and caps the LOP
-    ///      allowance.
+    /// @dev Deploys + whitelists the 1inch classic Fusion settler only when explicitly enabled.
     function _maybeDeployOneInchFusionSettlement(EswapRouter router) internal {
-        address lop = vm.envOr("ONEINCH_FUSION_LOP_ADDRESS", address(0));
-        address makerAsset = vm.envOr("ONEINCH_FUSION_MAKER_ASSET", address(0));
-        address takerAsset = vm.envOr("ONEINCH_FUSION_TAKER_ASSET", address(0));
-        uint256 maxMaking = vm.envOr("ONEINCH_FUSION_MAX_FILL", uint256(0));
-        uint256 maxTaking = vm.envOr("ONEINCH_FUSION_MAX_TAKING", maxMaking);
-
-        if (lop == address(0) || makerAsset == address(0) || takerAsset == address(0) || maxMaking == 0) {
-            console.log("  [PENDING] 1inch Fusion settlement (lop/maker/taker/maxMaking incomplete)");
+        if (!vm.envOr("DEPLOY_ONEINCH_FUSION_SETTLEMENT", false)) {
+            console.log("  [PENDING] 1inch Fusion settlement (DEPLOY_ONEINCH_FUSION_SETTLEMENT unset)");
             return;
         }
 
-        EswapOneInchFusionSettlement settler = new EswapOneInchFusionSettlement(
-            IOrderMixin(lop), IERC20(makerAsset), IERC20(takerAsset), maxMaking, maxTaking
-        );
-
-        _configureSettlerOperator(address(settler));
+        EswapOneInchFusionSettlement settler = new EswapOneInchFusionSettlement(router);
 
         if (!router.registeredSolvers(address(settler))) {
             router.setSolverWhitelist(address(settler), true);

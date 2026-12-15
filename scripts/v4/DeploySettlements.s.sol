@@ -116,44 +116,20 @@ contract DeploySettlements is Script {
         console.log(string.concat("  whitelisted:    ", vm.toString(router.registeredSolvers(address(generic)))));
 
         // --- UniswapX (opt-in) ----------------------------------------------
-        {
-            address reactor = vm.envOr("UNISWAPX_REACTOR_ADDRESS", address(0));
-            address input = vm.envOr("UNISWAPX_SETTLEMENT_INPUT_TOKEN", address(0));
-            address output = vm.envOr("UNISWAPX_SETTLEMENT_OUTPUT_TOKEN", address(0));
-            uint256 maxFill = vm.envOr("UNISWAPX_SETTLEMENT_MAX_FILL", uint256(0));
-            if (reactor == address(0) || input == address(0) || output == address(0) || maxFill == 0) {
-                console.log("  [PENDING] UniswapX settlement (reactor/input/output/maxFill incomplete)");
-            } else {
-                EswapUniswapXSettlement ux =
-                    new EswapUniswapXSettlement(IReactor(reactor), IERC20(input), IERC20(output), maxFill);
-                _setOperator(address(ux));
-                address recipient = vm.envOr("UNISWAPX_SETTLEMENT_RECIPIENT", address(0));
-                if (recipient != address(0)) {
-                    IEswapSettlementOps(address(ux)).setPendingRecipient(recipient);
-                }
-                console.log(string.concat("UniswapXSettlement:", vm.toString(address(ux))));
-            }
+        // Fill parameters are per-fill in the current API; the settler binds to the router only.
+        if (vm.envOr("DEPLOY_UNISWAPX_SETTLEMENT", false)) {
+            EswapUniswapXSettlement ux = new EswapUniswapXSettlement(router);
+            console.log(string.concat("UniswapXSettlement:", vm.toString(address(ux))));
+        } else {
+            console.log("  [PENDING] UniswapX settlement (DEPLOY_UNISWAPX_SETTLEMENT unset)");
         }
 
         // --- 1inch Fusion (opt-in) ------------------------------------------
-        {
-            address lop = vm.envOr("ONEINCH_FUSION_LOP_ADDRESS", address(0));
-            address makerAsset = vm.envOr("ONEINCH_FUSION_MAKER_ASSET", address(0));
-            address takerAsset = vm.envOr("ONEINCH_FUSION_TAKER_ASSET", address(0));
-            // Two independent caps: USDC-side (making) and WETH-side (taking).
-            // Reusing one scalar truncated institutional $100k orders because a
-            // 6-decimal USDC cap is ~1e12x a wei-denominated WETH cap.
-            uint256 maxMaking = vm.envOr("ONEINCH_FUSION_MAX_FILL", uint256(0));
-            uint256 maxTaking = vm.envOr("ONEINCH_FUSION_MAX_TAKING", maxMaking);
-            if (lop == address(0) || makerAsset == address(0) || takerAsset == address(0) || maxMaking == 0) {
-                console.log("  [PENDING] 1inch Fusion settlement (lop/maker/taker/maxMaking incomplete)");
-            } else {
-                EswapOneInchFusionSettlement fi = new EswapOneInchFusionSettlement(
-                    IOrderMixin(lop), IERC20(makerAsset), IERC20(takerAsset), maxMaking, maxTaking
-                );
-                _setOperator(address(fi));
-                console.log(string.concat("FusionSettlement: ", vm.toString(address(fi))));
-            }
+        if (vm.envOr("DEPLOY_ONEINCH_FUSION_SETTLEMENT", false)) {
+            EswapOneInchFusionSettlement fi = new EswapOneInchFusionSettlement(router);
+            console.log(string.concat("FusionSettlement: ", vm.toString(address(fi))));
+        } else {
+            console.log("  [PENDING] 1inch Fusion settlement (DEPLOY_ONEINCH_FUSION_SETTLEMENT unset)");
         }
 
         vm.stopBroadcast();
@@ -170,10 +146,4 @@ contract DeploySettlements is Script {
         console.log("   set order.appData = leverageCommitment(leverage).");
     }
 
-    function _setOperator(address settler) internal {
-        address operator = vm.envOr("SETTLEMENT_OPERATOR_ADDRESS", address(0));
-        if (operator != address(0)) {
-            IEswapSettlementOps(settler).setOperator(operator);
-        }
-    }
 }

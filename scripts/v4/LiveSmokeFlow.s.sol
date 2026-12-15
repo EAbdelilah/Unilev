@@ -5,6 +5,7 @@ import {Script} from "forge-std/Script.sol";
 import {console} from "forge-std/console.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {EswapMarginHook} from "../../src/v4/EswapMarginHook.sol";
+import {EswapMarginHookLogic} from "../../src/v4/EswapMarginHookLogic.sol";
 import {EswapRouter} from "../../src/v4/EswapRouter.sol";
 import {PoolKey} from "../../src/v4/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "../../src/v4/types/PoolId.sol";
@@ -62,9 +63,9 @@ contract LiveSmokeFlow is Script {
         vm.startBroadcast(pk);
         // 1. One-time config re-point (owner).
         PoolId nativeId = nativeKey.toId();
-        hook.setAuthorizedPool(nativeId, true);
-        hook.setStandardPoolKey(nativeId, deepStdKey);
-        hook.setBaseCurrency(nativeId, Currency.wrap(NATIVE_ETH));
+        EswapMarginHookLogic(payable(address(hook))).setAuthorizedPool(nativeId, true);
+        EswapMarginHookLogic(payable(address(hook))).setStandardPoolKey(nativeId, deepStdKey);
+        EswapMarginHookLogic(payable(address(hook))).setBaseCurrency(nativeId, Currency.wrap(NATIVE_ETH));
 
         console.log("repointed poolId:", vm.toString(PoolId.unwrap(nativeId)));
 

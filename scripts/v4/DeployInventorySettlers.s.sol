@@ -64,62 +64,24 @@ contract DeployInventorySettlers is Script {
 
         vm.startBroadcast(pk);
 
-        address operator = vm.envOr("SETTLEMENT_OPERATOR_ADDRESS", address(0));
-
-        // --- UniswapX --------------------------------------------------------
-        {
-            address reactor = vm.envAddress("UNISWAPX_REACTOR_ADDRESS");
-            address input = vm.envAddress("UNISWAPX_SETTLEMENT_INPUT_TOKEN");
-            address output = vm.envAddress("UNISWAPX_SETTLEMENT_OUTPUT_TOKEN");
-            uint256 maxFill = vm.envUint("UNISWAPX_SETTLEMENT_MAX_FILL");
-            require(reactor.code.length > 0, "UNISWAPX_REACTOR_ADDRESS has no code");
-            require(input.code.length > 0, "UNISWAPX input token has no code");
-            require(output.code.length > 0, "UNISWAPX output token has no code");
-            require(maxFill > 0, "maxFill must be > 0");
-
-            EswapUniswapXSettlement ux =
-                new EswapUniswapXSettlement(IReactor(reactor), IERC20(input), IERC20(output), maxFill);
-            require(ux.operator() == deployer, "ux.operator != deployer");
-            if (operator != address(0)) IEswapSettlementOps(address(ux)).setOperator(operator);
-            address recipient = vm.envOr("UNISWAPX_SETTLEMENT_RECIPIENT", address(0));
-            if (recipient != address(0)) IEswapSettlementOps(address(ux)).setPendingRecipient(recipient);
+        // Settlers are whitelisted as solvers, so each deploy is explicitly opt-in.
+        // Fill parameters (reactor, tokens, caps) are per-fill in the current API.
+        if (vm.envOr("DEPLOY_UNISWAPX_SETTLEMENT", false)) {
+            EswapUniswapXSettlement ux = new EswapUniswapXSettlement(router);
             if (!router.registeredSolvers(address(ux))) router.setSolverWhitelist(address(ux), true);
-
             console.log(string.concat("UniswapXSettlement: ", vm.toString(address(ux))));
-            console.log(string.concat("  reactor:         ", vm.toString(address(ux.reactor()))));
-            console.log(string.concat("  input/output:    ", vm.toString(address(ux.inputToken())), "/", vm.toString(address(ux.outputToken()))));
-            console.log(string.concat("  maxFillAmount:   ", vm.toString(ux.maxFillAmount())));
-            console.log(string.concat("  operator:        ", vm.toString(ux.operator())));
             console.log(string.concat("  whitelisted:     ", vm.toString(router.registeredSolvers(address(ux)))));
+        } else {
+            console.log("UniswapX settlement SKIPPED (DEPLOY_UNISWAPX_SETTLEMENT unset)");
         }
 
-        // --- 1inch Fusion ----------------------------------------------------
-        {
-            address lop = vm.envAddress("ONEINCH_FUSION_LOP_ADDRESS");
-            address makerAsset = vm.envAddress("ONEINCH_FUSION_MAKER_ASSET");
-            address takerAsset = vm.envAddress("ONEINCH_FUSION_TAKER_ASSET");
-            uint256 maxMaking = vm.envUint("ONEINCH_FUSION_MAX_FILL");
-            uint256 maxTaking = vm.envOr("ONEINCH_FUSION_MAX_TAKING", maxMaking);
-            require(lop.code.length > 0, "ONEINCH_FUSION_LOP_ADDRESS has no code");
-            require(makerAsset.code.length > 0, "1inch maker asset has no code");
-            require(takerAsset.code.length > 0, "1inch taker asset has no code");
-            require(maxMaking > 0, "ONEINCH_FUSION_MAX_FILL must be > 0");
-            require(maxTaking > 0, "ONEINCH_FUSION_MAX_TAKING must be > 0");
-
-            EswapOneInchFusionSettlement fi = new EswapOneInchFusionSettlement(
-                IOrderMixin(lop), IERC20(makerAsset), IERC20(takerAsset), maxMaking, maxTaking
-            );
-            require(fi.operator() == deployer, "fi.operator != deployer");
-            if (operator != address(0)) IEswapSettlementOps(address(fi)).setOperator(operator);
+        if (vm.envOr("DEPLOY_ONEINCH_FUSION_SETTLEMENT", false)) {
+            EswapOneInchFusionSettlement fi = new EswapOneInchFusionSettlement(router);
             if (!router.registeredSolvers(address(fi))) router.setSolverWhitelist(address(fi), true);
-
             console.log(string.concat("FusionSettlement:  ", vm.toString(address(fi))));
-            console.log(string.concat("  lop:             ", vm.toString(address(fi.lop()))));
-            console.log(string.concat("  maker/taker:     ", vm.toString(address(fi.makerAsset())), "/", vm.toString(address(fi.takerAsset()))));
-            console.log(string.concat("  maxMakingAmount: ", vm.toString(fi.maxMakingAmount())));
-            console.log(string.concat("  maxTakingAmount: ", vm.toString(fi.maxTakingAmount())));
-            console.log(string.concat("  operator:        ", vm.toString(fi.operator())));
             console.log(string.concat("  whitelisted:     ", vm.toString(router.registeredSolvers(address(fi)))));
+        } else {
+            console.log("1inch Fusion settlement SKIPPED (DEPLOY_ONEINCH_FUSION_SETTLEMENT unset)");
         }
 
         vm.stopBroadcast();

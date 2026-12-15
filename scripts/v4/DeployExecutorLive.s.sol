@@ -79,11 +79,11 @@ contract DeployExecutorLive is Script {
         require(hook.router() == routerAddr, "hook is not bound to V4_ROUTER_ADDRESS");
         require(hook.owner() == deployer, "deployer is not the hook owner");
 
-        EswapLeverageAdapter adapter = EswapLeverageAdapter(adapterAddr);
+        EswapLeverageAdapter adapter = EswapLeverageAdapter(payable(adapterAddr));
         require(address(adapter.router()) == routerAddr, "adapter router mismatch");
         require(EswapRouter(payable(routerAddr)).executorWhitelist(adapterAddr), "adapter not whitelisted");
 
-        EswapLeverageQuoter quoter = EswapLeverageQuoter(quoterAddr);
+        EswapLeverageQuoter quoter = EswapLeverageQuoter(payable(quoterAddr));
         require(address(quoter.router()) == routerAddr, "quoter router mismatch");
 
         UniswapV3Venue venue = UniswapV3Venue(payable(venueAddr));

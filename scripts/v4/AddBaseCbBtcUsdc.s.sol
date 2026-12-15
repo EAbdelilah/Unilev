@@ -118,10 +118,10 @@ contract AddBaseCbBtcUsdc is Script {
         require(AggregatorV3Interface(cbBtcFeed).decimals() == CBBTC_FEED_DECIMALS, "unexpected cbBTC feed decimals");
 
         EswapMarginHook hook = EswapMarginHook(payable(hookAddr));
-        EswapTimelock timelock = EswapTimelock(timelockAddr);
+        EswapTimelock timelock = EswapTimelock(payable(timelockAddr));
         PriceFeed priceFeed = PriceFeed(priceFeedAddr);
-        EswapLeverageAdapter adapter = EswapLeverageAdapter(adapterAddr);
-        EswapLeverageQuoter quoter = EswapLeverageQuoter(quoterAddr);
+        EswapLeverageAdapter adapter = EswapLeverageAdapter(payable(adapterAddr));
+        EswapLeverageQuoter quoter = EswapLeverageQuoter(payable(quoterAddr));
 
         require(hook.owner() == timelockAddr, "hook owner is not the configured timelock");
         require(timelock.hook() == hookAddr, "timelock bound to a different hook");
@@ -199,7 +199,7 @@ contract AddBaseCbBtcUsdc is Script {
         address timelockAddr = vm.envAddress("V4_TIMELOCK_ADDRESS");
 
         EswapMarginHook hook = EswapMarginHook(payable(hookAddr));
-        EswapTimelock timelock = EswapTimelock(timelockAddr);
+        EswapTimelock timelock = EswapTimelock(payable(timelockAddr));
         require(timelock.admin() == deployer, "broadcaster is not the timelock admin");
 
         (PoolKey memory hookKey, PoolKey memory standardKey) = _localKeys(hookAddr);

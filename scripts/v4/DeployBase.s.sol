@@ -313,7 +313,7 @@ contract DeployBase is Script {
         require(ok && ret.length == 20, "hook create2 failed");
         address payable hookAddr = payable(address(uint160(bytes20(ret))));
         require(hookAddr.code.length > 0, "hook not deployed");
-        EswapMarginHook hook = EswapMarginHook(hookAddr);
+        EswapMarginHook hook = EswapMarginHook(payable(hookAddr));
         console.log("Hook deployed at:", address(hook));
 
         EswapRouter router = new EswapRouter(IPoolManager(address(pm)));

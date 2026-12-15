@@ -422,7 +422,7 @@ contract DeployUnichain is Script {
         require(ok && ret.length == 20, "hook create2 failed");
         address payable hookAddr = payable(address(uint160(bytes20(ret))));
         require(hookAddr.code.length > 0, "hook not deployed");
-        EswapMarginHook hook = EswapMarginHook(hookAddr);
+        EswapMarginHook hook = EswapMarginHook(payable(hookAddr));
         console.log("Hook deployed at:", address(hook));
 
         EswapRouter router = new EswapRouter(IPoolManager(address(pm)));
@@ -456,8 +456,8 @@ contract DeployUnichain is Script {
         }));
         // Configure token decimals so the V4-spot vs V3-TWAP circuit breaker can
         // compare like-for-like prices (USDC has 6 decimals, WETH has 18).
-        hook.setTokenDecimals(WETH, 18);
-        hook.setTokenDecimals(USDC, 6);
+        EswapMarginHookLogic(payable(address(hook))).setTokenDecimals(WETH, 18);
+        EswapMarginHookLogic(payable(address(hook))).setTokenDecimals(USDC, 6);
 
         // USD-denominated collateral floor (18-decimals). Defaults to $0.05 to
         // MATCH the live minCollateralUsd (read from the old hook on chain);
@@ -472,7 +472,7 @@ contract DeployUnichain is Script {
         // ships 0 = no reward, so nobody liquidates. Default 0 preserves prior
         // behavior; set LIQUIDATOR_INCENTIVE_BPS in .env to enable it.
         if (vm.envOr("LIQUIDATOR_INCENTIVE_BPS", uint256(0)) > 0) {
-            hook.setLiquidatorIncentiveBps(vm.envOr("LIQUIDATOR_INCENTIVE_BPS", uint256(0)));
+            EswapMarginHookLogic(payable(address(hook))).setLiquidatorIncentiveBps(vm.envOr("LIQUIDATOR_INCENTIVE_BPS", uint256(0)));
         }
 
         // --- Initialize the ONLY pool: native ETH / USDC (ETH/USDC) ---
@@ -514,10 +514,10 @@ contract DeployUnichain is Script {
         );
 
         PoolId poolId = key.toId();
-        hook.setAuthorizedPool(poolId, true);
+        EswapMarginHookLogic(payable(address(hook))).setAuthorizedPool(poolId, true);
         // Native ETH is base currency: long ETH buys ETH (isLong = true) and
         // borrows USDC; short sells ETH for USDC. Margin currency follows base.
-        hook.setBaseCurrency(poolId, Currency.wrap(address(0)));
+        EswapMarginHookLogic(payable(address(hook))).setBaseCurrency(poolId, Currency.wrap(address(0)));
 
         // [FIX M-3] Pin the standard (physical-execution) pool for the hook pool so
         // close/liquidation unwind swaps route through deep standard liquidity instead
@@ -532,12 +532,12 @@ contract DeployUnichain is Script {
             tickSpacing: 10,
             hooks: address(0)
         });
-        hook.setStandardPoolKey(poolId, standardKey);
+        EswapMarginHookLogic(payable(address(hook))).setStandardPoolKey(poolId, standardKey);
 
         // Mirror the LIVE re-purposed scalar config (read from the old hook on
         // chain before this redeploy) so the fresh hook is a faithful drop-in.
-        hook.setBandConsumptionTriggerBps(2500);
-        hook.setOpenInterestCaps(200, 1500, 100000000000000000000000); // maxSingle 200bps / maxTotal 1500bps / TVL floor 1e23
+        EswapMarginHookLogic(payable(address(hook))).setBandConsumptionTriggerBps(2500);
+        EswapMarginHookLogic(payable(address(hook))).setOpenInterestCaps(200, 1500, 100000000000000000000000); // maxSingle 200bps / maxTotal 1500bps / TVL floor 1e23
         // insuranceWithdrawalCapBps has no live setter beyond its owner default (5000);
         // the old hook reports 5000, which is the constructor default, so no call needed.
 
@@ -675,31 +675,12 @@ contract DeployUnichain is Script {
     ///      both tokens and the cap are all supplied. Partial config logs
     ///      [PENDING] rather than deploying a settler that reverts every fill.
     function _maybeDeployUniswapXSettlement(EswapRouter router) internal {
-        address reactor = vm.envOr("UNISWAPX_REACTOR_ADDRESS", address(0));
-        address input = vm.envOr("UNISWAPX_SETTLEMENT_INPUT_TOKEN", address(0));
-        address output = vm.envOr("UNISWAPX_SETTLEMENT_OUTPUT_TOKEN", address(0));
-        uint256 maxFill = vm.envOr("UNISWAPX_SETTLEMENT_MAX_FILL", uint256(0));
-
-        if (reactor == address(0) || input == address(0) || output == address(0) || maxFill == 0) {
-            console.log("  [PENDING] UniswapX settlement (reactor/input/output/maxFill incomplete)");
+        if (!vm.envOr("DEPLOY_UNISWAPX_SETTLEMENT", false)) {
+            console.log("  [PENDING] UniswapX settlement (DEPLOY_UNISWAPX_SETTLEMENT unset)");
             return;
         }
 
-        EswapUniswapXSettlement settler =
-            new EswapUniswapXSettlement(IReactor(reactor), IERC20(input), IERC20(output), maxFill);
-
-        address operator = vm.envOr("SETTLEMENT_OPERATOR_ADDRESS", address(0));
-        if (operator != address(0)) {
-            EswapSettlementOps(address(settler)).setOperator(operator);
-            console.log(string.concat("  [SETTLER] UniswapX operator -> ", vm.toString(operator)));
-        }
-        address recipient = vm.envOr("UNISWAPX_SETTLEMENT_RECIPIENT", address(0));
-        if (recipient != address(0)) {
-            EswapSettlementOps(address(settler)).setPendingRecipient(recipient);
-            console.log(string.concat("  [SETTLER] UniswapX recipient -> ", vm.toString(recipient)));
-        } else {
-            console.log("  [SETTLER] UniswapX recipient UNSET (validate() reverts until set)");
-        }
+        EswapUniswapXSettlement settler = new EswapUniswapXSettlement(router);
 
         if (!router.registeredSolvers(address(settler))) {
             router.setSolverWhitelist(address(settler), true);
@@ -711,26 +692,12 @@ contract DeployUnichain is Script {
     ///      bounds the order's makingAmount, maxTaking bounds the taker side and
     ///      caps the LOP allowance.
     function _maybeDeployOneInchFusionSettlement(EswapRouter router) internal {
-        address lop = vm.envOr("ONEINCH_FUSION_LOP_ADDRESS", address(0));
-        address makerAsset = vm.envOr("ONEINCH_FUSION_MAKER_ASSET", address(0));
-        address takerAsset = vm.envOr("ONEINCH_FUSION_TAKER_ASSET", address(0));
-        uint256 maxMaking = vm.envOr("ONEINCH_FUSION_MAX_FILL", uint256(0));
-        uint256 maxTaking = vm.envOr("ONEINCH_FUSION_MAX_TAKING", maxMaking);
-
-        if (lop == address(0) || makerAsset == address(0) || takerAsset == address(0) || maxMaking == 0) {
-            console.log("  [PENDING] 1inch Fusion settlement (lop/maker/taker/maxMaking incomplete)");
+        if (!vm.envOr("DEPLOY_ONEINCH_FUSION_SETTLEMENT", false)) {
+            console.log("  [PENDING] 1inch Fusion settlement (DEPLOY_ONEINCH_FUSION_SETTLEMENT unset)");
             return;
         }
 
-        EswapOneInchFusionSettlement settler = new EswapOneInchFusionSettlement(
-            IOrderMixin(lop), IERC20(makerAsset), IERC20(takerAsset), maxMaking, maxTaking
-        );
-
-        address operator = vm.envOr("SETTLEMENT_OPERATOR_ADDRESS", address(0));
-        if (operator != address(0)) {
-            EswapSettlementOps(address(settler)).setOperator(operator);
-            console.log(string.concat("  [SETTLER] 1inchFusion operator -> ", vm.toString(operator)));
-        }
+        EswapOneInchFusionSettlement settler = new EswapOneInchFusionSettlement(router);
 
         if (!router.registeredSolvers(address(settler))) {
             router.setSolverWhitelist(address(settler), true);

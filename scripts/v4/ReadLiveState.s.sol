@@ -96,7 +96,7 @@ contract ReadLiveState is Script {
         }
 
         // Keeper watch list (source of truth for who has positions)
-        EswapLiquidationKeeper keeper = EswapLiquidationKeeper(keeperAddr);
+        EswapLiquidationKeeper keeper = EswapLiquidationKeeper(payable(keeperAddr));
         uint256 wl = keeper.watchesLength();
         console2.log("keeper.watchesLength", wl);
         for (uint256 i = 0; i < wl; i++) {

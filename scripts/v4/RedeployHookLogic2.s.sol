@@ -400,16 +400,16 @@ contract RedeployHookLogic2 is Script {
             console.log("hook pool already initialized");
         }
 
-        hook.setAuthorizedPool(pid, true);
-        hook.setStandardPoolKey(pid, stdKey);
+        EswapMarginHookLogic(payable(address(hook))).setAuthorizedPool(pid, true);
+        EswapMarginHookLogic(payable(address(hook))).setStandardPoolKey(pid, stdKey);
         // Native ETH is the base currency: longs buy ETH and borrow USDC. Left
         // unset the hook would treat USDC as base and invert every position.
-        hook.setBaseCurrency(pid, Currency.wrap(NATIVE));
-        hook.setTokenDecimals(USDC, USDC_DECIMALS);
-        hook.setLiquidatorIncentiveBps(LIQUIDATOR_INCENTIVE_BPS);
-        hook.setOpenInterestCaps(MAX_SINGLE_OI_BPS, MAX_TOTAL_OI_BPS, OI_CAP_TVL_FLOOR_USD);
-        hook.setBandConsumptionTriggerBps(BAND_CONSUMPTION_TRIGGER_BPS);
-        hook.setRequireStandardPoolKey(REQUIRE_STANDARD_POOL_KEY);
+        EswapMarginHookLogic(payable(address(hook))).setBaseCurrency(pid, Currency.wrap(NATIVE));
+        EswapMarginHookLogic(payable(address(hook))).setTokenDecimals(USDC, USDC_DECIMALS);
+        EswapMarginHookLogic(payable(address(hook))).setLiquidatorIncentiveBps(LIQUIDATOR_INCENTIVE_BPS);
+        EswapMarginHookLogic(payable(address(hook))).setOpenInterestCaps(MAX_SINGLE_OI_BPS, MAX_TOTAL_OI_BPS, OI_CAP_TVL_FLOOR_USD);
+        EswapMarginHookLogic(payable(address(hook))).setBandConsumptionTriggerBps(BAND_CONSUMPTION_TRIGGER_BPS);
+        EswapMarginHookLogic(payable(address(hook))).setRequireStandardPoolKey(REQUIRE_STANDARD_POOL_KEY);
 
         vm.stopBroadcast();
 
