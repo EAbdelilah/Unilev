@@ -160,6 +160,8 @@ export interface TriggerOrder {
     nonce: bigint;
     /** Capped by the contract at 1000 (10%). */
     executorTipBps: number;
+    /** Position epoch read from the hook immediately before signing (replay binding). */
+    positionEpoch: bigint;
 }
 
 /** Minimal viem transaction call used by aggregator/keeper payloads. */

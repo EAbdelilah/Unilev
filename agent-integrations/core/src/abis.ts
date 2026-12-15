@@ -249,6 +249,7 @@ export const TRIGGER_ORDER_COMPONENTS = [
     { name: "closeDeadline", type: "uint256" },
     { name: "nonce", type: "uint256" },
     { name: "executorTipBps", type: "uint16" },
+    { name: "positionEpoch", type: "uint256" },
 ] as const;
 
 export const ROUTER_EXT_ABI = [
@@ -304,6 +305,7 @@ export const ROUTER_EXT_ABI = [
             { name: "closeDeadline", type: "uint256" },
             { name: "nonce", type: "uint256" },
             { name: "executorTipBps", type: "uint16" },
+            { name: "positionEpoch", type: "uint256" },
         ],
     },
     {

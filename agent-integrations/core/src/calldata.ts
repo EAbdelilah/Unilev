@@ -34,6 +34,7 @@ export function triggerOrderTuple(order: TriggerOrder) {
         order.closeDeadline,
         order.nonce,
         order.executorTipBps,
+        order.positionEpoch,
     ] as const;
 }
 

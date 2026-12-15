@@ -5,6 +5,7 @@ import {
     ESWAP_CONTRACTS,
     ROUTER_ABI,
     ROUTER_EXT_ABI,
+    TRIGGER_ORDER_EIP712_TYPES,
     buildTriggerOrderTypedData,
     calculateLeverageTokenMath,
     createGelatoWeb3Function,
@@ -145,6 +146,7 @@ describe("Gelato trigger evaluation", () => {
             minAmountOut: 1n,
             closeDeadline: BigInt(NOW + 3600),
             nonce: 7n,
+            positionEpoch: 3n,
         });
         expect(typed.domain).toEqual({
             name: "EswapRouter",
@@ -153,7 +155,15 @@ describe("Gelato trigger evaluation", () => {
             verifyingContract: ESWAP_CONTRACTS.router,
         });
         expect(typed.message.executorTipBps).toBe(0);
+        expect(typed.message.positionEpoch).toBe(3n);
         expect(hashTypedData(typed)).toMatch(/^0x[0-9a-f]{64}$/);
+    });
+
+    it("EIP-712 TriggerOrder type string matches the EswapRouterExt typehash encoding", () => {
+        const fields = TRIGGER_ORDER_EIP712_TYPES.TriggerOrder.map((f) => `${f.type} ${f.name}`).join(",");
+        expect(`TriggerOrder(${fields})`).toBe(
+            "TriggerOrder(bytes32 poolId,uint256 triggerPrice18,bool aboveOrBelow,uint256 minAmountOut,uint256 closeDeadline,uint256 nonce,uint16 executorTipBps,uint256 positionEpoch)",
+        );
     });
 });
 

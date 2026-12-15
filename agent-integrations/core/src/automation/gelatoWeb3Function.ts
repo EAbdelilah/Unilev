@@ -1,4 +1,5 @@
-import type { Address, Hex } from "viem";
+import type { Address, Hex, PublicClient } from "viem";
+import { readContract } from "viem/actions";
 import {
     ESWAP_CONTRACTS,
     TRIGGER_ORDER_DOMAIN,
@@ -74,6 +75,7 @@ export const TRIGGER_ORDER_EIP712_TYPES = {
         { name: "closeDeadline", type: "uint256" },
         { name: "nonce", type: "uint256" },
         { name: "executorTipBps", type: "uint16" },
+        { name: "positionEpoch", type: "uint256" },
     ],
 } as const;
 
@@ -112,6 +114,7 @@ export function buildTriggerOrder(args: {
     closeDeadline: bigint | string;
     nonce: bigint | string;
     executorTipBps?: number;
+    positionEpoch: bigint | string;
 }): TriggerOrder {
     const tip = args.executorTipBps ?? 0;
     if (!Number.isInteger(tip) || tip < 0 || tip > 1000) {
@@ -127,6 +130,7 @@ export function buildTriggerOrder(args: {
         closeDeadline: toBigInt(args.closeDeadline, "closeDeadline"),
         nonce: toBigInt(args.nonce, "nonce"),
         executorTipBps: tip,
+        positionEpoch: toBigInt(args.positionEpoch, "positionEpoch"),
     };
 }
 
@@ -139,6 +143,7 @@ export function buildTriggerOrderTypedData(args: {
     closeDeadline: bigint | string;
     nonce: bigint | string;
     executorTipBps?: number;
+    positionEpoch: bigint | string;
 }) {
     const order = buildTriggerOrder(args);
     return {
@@ -157,6 +162,7 @@ export function buildArmTriggerOrderCall(args: {
     closeDeadline: bigint | string;
     nonce: bigint | string;
     executorTipBps?: number;
+    positionEpoch: bigint | string;
     signature: Hex;
 }) {
     const config = getPairConfig(args.pair);
@@ -169,6 +175,37 @@ export function buildArmTriggerOrderCall(args: {
         }),
         value: 0n,
     };
+}
+
+const HOOK_POSITION_EPOCH_ABI = [
+    {
+        type: "function",
+        name: "positionEpoch",
+        stateMutability: "view",
+        inputs: [
+            { name: "poolId", type: "bytes32" },
+            { name: "trader", type: "address" },
+        ],
+        outputs: [{ name: "", type: "uint256" }],
+    },
+] as const;
+
+/**
+ * Reads the trader's current position epoch from the hook. A TriggerOrder must be
+ * signed against this value: the contract rejects orders whose epoch is stale.
+ */
+export async function fetchPositionEpoch(args: {
+    client: PublicClient;
+    hook: Address;
+    poolId: Hex;
+    trader: Address;
+}): Promise<bigint> {
+    return readContract(args.client, {
+        address: args.hook,
+        abi: HOOK_POSITION_EPOCH_ABI,
+        functionName: "positionEpoch",
+        args: [args.poolId, args.trader],
+    });
 }
 
 /** Chainlink-anchored market price used by on-chain trigger evaluation. */
