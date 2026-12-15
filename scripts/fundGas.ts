@@ -20,7 +20,7 @@
  * Run: npx tsx scripts/fundGas.ts
  */
 import { ethers } from "ethers";
-import { WETH, WETH9_ABI, getProvider, solverWallet, traderWallet } from "./lib/eswapBase";
+import { WETH, WETH9_ABI, getProvider, solverWallet, traderWallet } from "./lib/eswapBase.js";
 
 const GAS_TARGET = BigInt(process.env.GAS_TARGET_WEI ?? "10000000000000"); // 1e13
 const UNWRAP_SLICE = BigInt(process.env.GAS_UNWRAP_WEI ?? "20000000000000"); // 2e13
@@ -39,7 +39,7 @@ async function main() {
   console.log(`Trader: ${trader.address}`);
   console.log(`Solver: ${solver.address}`);
 
-  const wethSolver = new ethers.Contract(WETH, WETH9_ABI, solver);
+  const wethSolver: any = new ethers.Contract(WETH, WETH9_ABI, solver);
 
   for (let round = 0; round < 3; round++) {
     const traderEth = await provider.getBalance(trader.address);
@@ -103,7 +103,7 @@ async function main() {
 
   const traderFinal = await provider.getBalance(trader.address);
   const solverFinal = await provider.getBalance(solver.address);
-  const solverWethFinal = (await new ethers.Contract(WETH, WETH9_ABI, provider).balanceOf(solver.address)) as bigint;
+  const solverWethFinal = (await (new ethers.Contract(WETH, WETH9_ABI, provider) as any).balanceOf(solver.address)) as bigint;
   console.log(`\n=== FINAL ===`);
   console.log(`Trader ETH : ${ethers.formatEther(traderFinal)}`);
   console.log(`Solver ETH : ${ethers.formatEther(solverFinal)}`);

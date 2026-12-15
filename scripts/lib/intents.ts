@@ -6,7 +6,7 @@
  * on-chain verification, with no side effects at import time.
  */
 import { ethers } from "ethers";
-import { CHAIN_ID, USDC, WETH } from "./eswapBase";
+import { CHAIN_ID, USDC, WETH } from "./eswapBase.js";
 
 export const COW_SETTLEMENT = ethers.getAddress(
     process.env.V4_COW_SETTLEMENT_ADDRESS ?? "0x7341859C0D7e039118b3f85F341583EBCDB8c960",
@@ -131,7 +131,7 @@ export async function checkIntent(
     if (leverage < 2 || leverage > MAX_LEVERAGE) throw new Error(`leverage ${leverage} outside [2, ${MAX_LEVERAGE}]`);
     const scheme = SCHEMES.indexOf(intent.scheme);
     if (scheme < 0) throw new Error(`unknown scheme ${intent.scheme}`);
-    const settlement = new ethers.Contract(COW_SETTLEMENT, SETTLEMENT_ABI, provider) as unknown as {
+    const settlement: any = new ethers.Contract(COW_SETTLEMENT, SETTLEMENT_ABI, provider) as unknown as {
         verify(o: unknown, s: number, sig: string): Promise<[string, string, string]>;
         filledOrders(uidHash: string): Promise<boolean>;
     };
@@ -141,7 +141,7 @@ export async function checkIntent(
     // ECDSA recovers *some* address for any digest, so a tampered order recovers
     // a stranger. Require the recovered owner to actually fund this order. The
     // settlement otherwise pulls the margin from the solver, which must never happen.
-    const token = new ethers.Contract(order.sellToken, ERC20_FUNDING_ABI, provider) as unknown as {
+    const token: any = new ethers.Contract(order.sellToken, ERC20_FUNDING_ABI, provider) as unknown as {
         balanceOf(who: string): Promise<bigint>;
         allowance(who: string, spender: string): Promise<bigint>;
     };

@@ -39,7 +39,7 @@
  */
 import fs from "node:fs";
 import { ethers } from "ethers";
-import { CHAIN_ID, HOOK, HOOK_KEY, ROUTER, STD_KEY, USDC, WETH, getProvider } from "../lib/eswapBase";
+import { CHAIN_ID, HOOK, HOOK_KEY, ROUTER, STD_KEY, USDC, WETH, getProvider } from "../lib/eswapBase.js";
 import {
     COW_SETTLEMENT,
     FeedIntent,
@@ -47,7 +47,7 @@ import {
     SETTLEMENT_ABI,
     checkIntent,
     demoIntent,
-} from "../lib/intents";
+} from "../lib/intents.js";
 
 const DEFAULT_FEED = "http://127.0.0.1:8787/intents?status=open";
 const ROUTER_ABI = ["function erc20BorrowEscrow(address,address) view returns (uint256)"];
@@ -91,8 +91,8 @@ async function assess(
     provider: ethers.JsonRpcProvider,
     solver: string,
 ): Promise<{ verdict: Verdict; params?: unknown; order?: unknown; scheme?: number; signature?: string }> {
-    const settlement = new ethers.Contract(COW_SETTLEMENT, SETTLEMENT_ABI, provider) as unknown as Settlement;
-    const router = new ethers.Contract(ROUTER, ROUTER_ABI, provider) as unknown as Router;
+    const settlement: any = new ethers.Contract(COW_SETTLEMENT, SETTLEMENT_ABI, provider) as unknown as Settlement;
+    const router: any = new ethers.Contract(ROUTER, ROUTER_ABI, provider) as unknown as Router;
     const base: Verdict = {
         id: intent.id ?? `#${idx}`,
         owner: "-",
@@ -200,7 +200,7 @@ async function main(): Promise<void> {
         results.forEach((r) => console.log(fmt(r.verdict)));
         if (dryRun) return;
         if (!wallet) throw new Error("live mode needs SOLVER_PRIVATE_KEY");
-        const settlement = new ethers.Contract(COW_SETTLEMENT, SETTLEMENT_ABI, wallet) as unknown as Settlement;
+        const settlement: any = new ethers.Contract(COW_SETTLEMENT, SETTLEMENT_ABI, wallet) as unknown as Settlement;
         for (const r of results) {
             if (r.verdict.status !== "fillable" || r.scheme === undefined || !r.signature) continue;
             const tx = await settlement.fillOrder(r.order, r.scheme, r.signature, r.params);

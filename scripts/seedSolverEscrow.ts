@@ -19,7 +19,7 @@ import {
   WETH,
   getProvider,
   solverWallet,
-} from "./lib/eswapBase";
+} from "./lib/eswapBase.js";
 
 const TOKEN_NAME = (process.env.SEED_TOKEN ?? "USDC").toUpperCase();
 const TOKEN = TOKEN_NAME === "WETH" ? WETH : USDC;
@@ -38,8 +38,8 @@ async function main() {
   const solver = solverWallet(provider);
   console.log(`Solver wallet: ${solver.address}`);
 
-  const token = new ethers.Contract(TOKEN, ERC20_ABI, provider);
-  const routerRead = new ethers.Contract(ROUTER, ROUTER_ABI, provider);
+  const token: any = new ethers.Contract(TOKEN, ERC20_ABI, provider);
+  const routerRead: any = new ethers.Contract(ROUTER, ROUTER_ABI, provider);
 
   const bal = (await token.balanceOf(solver.address)) as bigint;
   const allow = (await token.allowance(solver.address, ROUTER)) as bigint;
@@ -57,7 +57,7 @@ async function main() {
   // Approve if needed.
   if (allow < SEED_AMOUNT) {
     console.log(`\nApproving ${SEED_AMOUNT} ${TOKEN_NAME} -> router...`);
-    const approveTx = await new ethers.Contract(TOKEN, ERC20_ABI, solver).approve(ROUTER, SEED_AMOUNT);
+    const approveTx = await (new ethers.Contract(TOKEN, ERC20_ABI, solver) as any).approve(ROUTER, SEED_AMOUNT);
     console.log(`  approve tx=${approveTx.hash}`);
     await approveTx.wait();
     console.log(`  approved.`);
@@ -67,7 +67,7 @@ async function main() {
 
   // Deposit escrow.
   console.log(`\nDepositing ${SEED_AMOUNT} ${TOKEN_NAME} into borrow escrow...`);
-  const routerWrite = new ethers.Contract(ROUTER, ROUTER_ABI, solver);
+  const routerWrite: any = new ethers.Contract(ROUTER, ROUTER_ABI, solver);
   const depTx = await routerWrite.depositBorrowEscrow(TOKEN, SEED_AMOUNT);
   console.log(`  depositBorrowEscrow tx=${depTx.hash}`);
   const rcpt = await depTx.wait();

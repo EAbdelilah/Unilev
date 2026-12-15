@@ -9,9 +9,9 @@
  * Run: node node_modules/tsx/dist/cli.mjs scripts/test/intentRelay.check.ts
  */
 import { ethers } from "ethers";
-import { createRelay } from "../server/intentRelay";
-import { USDC, WETH, getProvider } from "../lib/eswapBase";
-import { COW_DOMAIN, ORDER_TYPES, appDataJson, COW_SETTLEMENT } from "../lib/intents";
+import { createRelay } from "../server/intentRelay.js";
+import { USDC, WETH, getProvider } from "../lib/eswapBase.js";
+import { COW_DOMAIN, ORDER_TYPES, appDataJson, COW_SETTLEMENT } from "../lib/intents.js";
 
 let failures = 0;
 function check(label: string, ok: boolean, detail = "") {

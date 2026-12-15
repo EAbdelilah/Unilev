@@ -45,7 +45,7 @@ async function main() {
   const intentJson = JSON.parse(fs.readFileSync(intentPath, "utf8"));
 
   const provider = new ethers.JsonRpcProvider(RPC);
-  const usdc = new ethers.Contract(intentJson.requiredAllowance.token, ERC20_ABI, provider);
+  const usdc: any = new ethers.Contract(intentJson.requiredAllowance.token, ERC20_ABI, provider);
 
   // Wallet #2 (solver). We only have a key if SOLVER_PRIVATE_KEY is present.
   const solverPk = process.env.SOLVER_PRIVATE_KEY;
@@ -60,7 +60,7 @@ async function main() {
   const traderUsdc = await usdc.balanceOf(intentJson.trader);
   const traderAllowance = await usdc.allowance(intentJson.trader, ROUTER);
   const solverUsdc = await usdc.balanceOf(solver);
-  const solverEscrow = await new ethers.Contract(ROUTER, SWAP_WITH_INTENT_ABI, provider).erc20BorrowEscrow(
+  const solverEscrow = await (new ethers.Contract(ROUTER, SWAP_WITH_INTENT_ABI, provider) as any).erc20BorrowEscrow(
     solver,
     intentJson.requiredAllowance.token,
   );
@@ -97,7 +97,7 @@ async function main() {
     nonce: BigInt(intentJson.value.nonce),
   };
 
-  const routerRead = new ethers.Contract(ROUTER, SWAP_WITH_INTENT_ABI, provider);
+  const routerRead: any = new ethers.Contract(ROUTER, SWAP_WITH_INTENT_ABI, provider);
   const calldata = routerRead.interface.encodeFunctionData("swapWithIntent", [
     params,
     intentJson.trader,
@@ -133,7 +133,7 @@ async function main() {
 
   console.log("\n--- broadcasting solver fill ---");
   const wallet = new ethers.Wallet(solverPk, provider);
-  const router = new ethers.Contract(ROUTER, SWAP_WITH_INTENT_ABI, wallet);
+  const router: any = new ethers.Contract(ROUTER, SWAP_WITH_INTENT_ABI, wallet);
   const tx = await router.swapWithIntent(params, intentJson.trader, intentArg, intentJson.signature);
   console.log(`  tx.hash = ${tx.hash}`);
   const rcpt = await tx.wait();

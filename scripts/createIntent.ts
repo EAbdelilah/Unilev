@@ -79,7 +79,7 @@ async function main() {
   console.log(`Solver authorized in intent: ${solver}`);
 
   const provider = new ethers.JsonRpcProvider(RPC);
-  const router = new ethers.Contract(ROUTER, ROUTER_ABI, provider);
+  const router: any = new ethers.Contract(ROUTER, ROUTER_ABI, provider);
 
   // Slippage floor from the live router quote (the signed floor, 1% under).
   let minAmountOut = 0n;

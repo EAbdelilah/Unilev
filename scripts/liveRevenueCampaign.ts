@@ -54,7 +54,7 @@ import {
   toIntentStruct,
   traderWallet,
   type SignedIntent,
-} from "./lib/eswapBase";
+} from "./lib/eswapBase.js";
 
 const TRADE_COUNT = Number(process.env.CAMPAIGN_TRADES ?? 5);
 const MARGIN_CAP = BigInt(process.env.CAMPAIGN_MARGIN_CAP ?? 50_000); // $0.05 USDC (6 dp)
@@ -71,7 +71,7 @@ async function waitForUsdcAtLeast(
   traderAddr: string,
   min: bigint,
 ): Promise<void> {
-  const usdc = new ethers.Contract(USDC, ERC20_ABI, provider);
+  const usdc: any = new ethers.Contract(USDC, ERC20_ABI, provider);
   const deadline = Date.now() + 20_000;
   let bal = (await usdc.balanceOf(traderAddr)) as bigint;
   while (bal < min && Date.now() < deadline) {
@@ -107,9 +107,9 @@ async function main() {
   console.log(`Trader (W#1): ${trader.address}`);
   console.log(`Solver (W#2): ${solver.address}`);
 
-  const usdc = new ethers.Contract(USDC, ERC20_ABI, provider);
-  const hook = new ethers.Contract(HOOK, HOOK_ABI, provider);
-  const routerRead = new ethers.Contract(ROUTER, ROUTER_ABI, provider);
+  const usdc: any = new ethers.Contract(USDC, ERC20_ABI, provider);
+  const hook: any = new ethers.Contract(HOOK, HOOK_ABI, provider);
+  const routerRead: any = new ethers.Contract(ROUTER, ROUTER_ABI, provider);
 
   const feeBps = (await hook.protocolFeeFor(trader.address)) as bigint;
   console.log(`protocolFeeFor(trader): ${feeBps} bps`);
@@ -198,8 +198,8 @@ async function ensureSolverEscrow(
   provider: ethers.JsonRpcProvider,
 ): Promise<void> {
   const token = zeroForOne ? WETH : USDC;
-  const erc20 = new ethers.Contract(token, ERC20_ABI, provider);
-  const routerRead = new ethers.Contract(ROUTER, ROUTER_ABI, provider);
+  const erc20: any = new ethers.Contract(token, ERC20_ABI, provider);
+  const routerRead: any = new ethers.Contract(ROUTER, ROUTER_ABI, provider);
   const escrow = (await routerRead.erc20BorrowEscrow(solver.address, token)) as bigint;
   if (escrow >= borrow) {
     console.log(`  escrow ${escrow} >= borrow ${borrow} — OK`);
@@ -214,10 +214,10 @@ async function ensureSolverEscrow(
   }
   const allow = (await erc20.allowance(solver.address, ROUTER)) as bigint;
   if (allow < need) {
-    const approveTx = await new ethers.Contract(token, ERC20_ABI, solver).approve(ROUTER, need);
+    const approveTx = await (new ethers.Contract(token, ERC20_ABI, solver) as any).approve(ROUTER, need);
     await approveTx.wait();
   }
-  const depTx = await new ethers.Contract(ROUTER, ROUTER_ABI, solver).depositBorrowEscrow(token, need);
+  const depTx = await (new ethers.Contract(ROUTER, ROUTER_ABI, solver) as any).depositBorrowEscrow(token, need);
   await depTx.wait();
   // Public RPC can lag; wait until the escrow read reflects the deposit so the
   // immediately-following fill simulation never sees a stale (pre-deposit) value.
@@ -238,16 +238,16 @@ async function executeTrade(
   trader: ethers.Wallet,
   solver: ethers.Wallet,
   provider: ethers.JsonRpcProvider,
-  routerRead: ethers.Contract,
-  usdc: ethers.Contract,
+  routerRead: any,
+  usdc: any,
 ): Promise<{ boughtWeth: bigint; expectedFee: bigint; feesBefore: bigint; txHash: string; gasUsed: bigint } | null> {
-  const hook = new ethers.Contract(HOOK, HOOK_ABI, provider);
+  const hook: any = new ethers.Contract(HOOK, HOOK_ABI, provider);
   const feesBefore = (await hook.protocolFees(WETH)) as bigint;
 
   const allow = (await usdc.allowance(trader.address, ROUTER)) as bigint;
   if (allow < margin) {
     console.log(`  approving ${margin} USDC -> router...`);
-    const tx = await new ethers.Contract(USDC, ERC20_ABI, trader).approve(ROUTER, margin);
+    const tx = await (new ethers.Contract(USDC, ERC20_ABI, trader) as any).approve(ROUTER, margin);
     await tx.wait();
   }
 
@@ -316,7 +316,7 @@ async function executeTrade(
 
   // The open must have produced a live position. Public RPC serves stale state
   // right after a confirmation, so poll until the position appears.
-  const hookRead = new ethers.Contract(HOOK, HOOK_ABI, provider);
+  const hookRead: any = new ethers.Contract(HOOK, HOOK_ABI, provider);
   let collateral = 0n;
   const posDeadline = Date.now() + 20_000;
   while (collateral === 0n && Date.now() < posDeadline) {
@@ -337,7 +337,7 @@ async function closeIfOpen(
   trader: ethers.Wallet,
   solver: ethers.Wallet,
   provider: ethers.JsonRpcProvider,
-  hook: ethers.Contract,
+  hook: any,
 ): Promise<void> {
   const pos = await hook.positions(HOOK_POOL_ID, trader.address);
   const collateral = pos.collateralAmount as bigint;
@@ -363,7 +363,7 @@ async function closePositionTx(
   solver: ethers.Wallet,
   provider: ethers.JsonRpcProvider,
 ): Promise<string | null> {
-  const hook = new ethers.Contract(HOOK, HOOK_ABI, provider);
+  const hook: any = new ethers.Contract(HOOK, HOOK_ABI, provider);
   // Wait for the position to be visible on the node we broadcast through;
   // closing against a node that hasn't yet indexed the open reverts with
   // NoActivePosition.
@@ -383,7 +383,7 @@ async function closePositionTx(
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const routerWrite = new ethers.Contract(ROUTER, ROUTER_ABI, trader);
+      const routerWrite: any = new ethers.Contract(ROUTER, ROUTER_ABI, trader);
       const tx = (await routerWrite.closePosition(HOOK, HOOK_KEY, trader.address, solver.address, minOut)) as ethers.TransactionResponse;
       console.log(`  closePosition tx=${tx.hash}`);
       const rcpt = await tx.wait();
@@ -409,7 +409,7 @@ async function selfFill(
   intent: SignedIntent,
   provider: ethers.JsonRpcProvider,
 ): Promise<string | null> {
-  const routerRead = new ethers.Contract(ROUTER, ROUTER_ABI, provider);
+  const routerRead: any = new ethers.Contract(ROUTER, ROUTER_ABI, provider);
   const params = buildSwapParams(intent, solver.address);
   const intentStruct = toIntentStruct(intent);
   const calldata = routerRead.interface.encodeFunctionData("swapWithIntent", [
@@ -426,7 +426,7 @@ async function selfFill(
     return null;
   }
 
-  const routerWrite = new ethers.Contract(ROUTER, ROUTER_ABI, solver);
+  const routerWrite: any = new ethers.Contract(ROUTER, ROUTER_ABI, solver);
   // Broadcast can hit a lagging node that still serves pre-deposit escrow state;
   // retry once if the tx reverts on-chain despite a passing simulation.
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -463,14 +463,14 @@ async function findRecentFillTx(traderAddr: string): Promise<string | null> {
       toBlock: latest,
     });
     if (logs.length === 0) return null;
-    return logs[logs.length - 1].transactionHash;
+    return logs[logs.length - 1]!.transactionHash;
   } catch {
     return null;
   }
 }
 
 // ─── Treasury sweep ──────────────────────────────────────────────────────────
-async function treasurySweep(provider: ethers.JsonRpcProvider, hook: ethers.Contract): Promise<void> {
+async function treasurySweep(provider: ethers.JsonRpcProvider, hook: any): Promise<void> {
   console.log("\n--- Treasury Sweep (Owner Action) ---");
   const owner = ownerWallet(provider);
   console.log(`Owner wallet: ${owner.address}`);
@@ -497,11 +497,11 @@ async function treasurySweep(provider: ethers.JsonRpcProvider, hook: ethers.Cont
 
   // The treasury is a plain address receiving an ERC-20 WETH transfer, so the
   // receipt must be measured on the WETH token balance — NOT native ETH.
-  const weth = new ethers.Contract(WETH, ERC20_ABI, provider);
+  const weth: any = new ethers.Contract(WETH, ERC20_ABI, provider);
   const treasuryBefore = (await weth.balanceOf(treasury)) as bigint;
   console.log(`\nWithdrawing ${feesAvailable} WETH wei to treasury ${treasury}...`);
   try {
-    const hookWrite = new ethers.Contract(HOOK, HOOK_ABI, owner);
+    const hookWrite: any = new ethers.Contract(HOOK, HOOK_ABI, owner);
     const tx = await hookWrite.withdrawProtocolFee(WETH, feesAvailable);
     console.log(`  withdrawProtocolFee tx=${tx.hash}`);
     const rcpt = await tx.wait();

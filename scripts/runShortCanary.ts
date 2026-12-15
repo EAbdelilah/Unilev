@@ -37,7 +37,7 @@ import {
   toIntentStruct,
   traderWallet,
   type SignedIntent,
-} from "./lib/eswapBase";
+} from "./lib/eswapBase.js";
 
 const LEVERAGE = 5;
 const MAX_GAS = BigInt(process.env.SHORT_MAX_GAS ?? 1_400_000);
@@ -62,10 +62,10 @@ async function main() {
   console.log(`Trader (W#1): ${trader.address}`);
   console.log(`Solver (W#2): ${solver.address}`);
 
-  const usdc = new ethers.Contract(USDC, ERC20_ABI, provider);
-  const weth = new ethers.Contract(WETH, ERC20_ABI, provider);
-  const hook = new ethers.Contract(HOOK, HOOK_ABI, provider);
-  const routerRead = new ethers.Contract(ROUTER, ROUTER_ABI, provider);
+  const usdc: any = new ethers.Contract(USDC, ERC20_ABI, provider);
+  const weth: any = new ethers.Contract(WETH, ERC20_ABI, provider);
+  const hook: any = new ethers.Contract(HOOK, HOOK_ABI, provider);
+  const routerRead: any = new ethers.Contract(ROUTER, ROUTER_ABI, provider);
 
   // ─── Preflight ────────────────────────────────────────────────────────────
   const traderEth = await provider.getBalance(trader.address);
@@ -89,7 +89,7 @@ async function main() {
   // ─── WETH split: margin on trader, borrow remainder on solver ────────────
   // Resume-safe: if the trader already holds WETH (from a prior aborted split)
   // and escrow is empty, use the existing balances instead of re-splitting.
-  const wethSolver = new ethers.Contract(WETH, ERC20_ABI, solver);
+  const wethSolver: any = new ethers.Contract(WETH, ERC20_ABI, solver);
   const escrowPre = (await routerRead.erc20BorrowEscrow(solver.address, WETH)) as bigint;
   let margin: bigint;
   const traderHas = traderWeth;
@@ -128,7 +128,7 @@ async function main() {
     const approveTx = (await wethSolver.approve(ROUTER, ethers.MaxUint256)) as ethers.TransactionResponse;
     await approveTx.wait();
   }
-  const routerSolver = new ethers.Contract(ROUTER, ROUTER_ABI, solver);
+  const routerSolver: any = new ethers.Contract(ROUTER, ROUTER_ABI, solver);
   const depTx = (await routerSolver.depositBorrowEscrow(WETH, escrowAmount)) as ethers.TransactionResponse;
   console.log(`  depositBorrowEscrow tx=${depTx.hash}`);
   await depTx.wait();
@@ -139,7 +139,7 @@ async function main() {
   const traderAllow = (await weth.allowance(trader.address, ROUTER)) as bigint;
   if (traderAllow < margin) {
     console.log(`\n--- trader approving ${margin} WETH -> router ---`);
-    const wethTrader = new ethers.Contract(WETH, ERC20_ABI, trader);
+    const wethTrader: any = new ethers.Contract(WETH, ERC20_ABI, trader);
     const approveTx = (await wethTrader.approve(ROUTER, ethers.MaxUint256)) as ethers.TransactionResponse;
     await approveTx.wait();
   }
@@ -247,7 +247,7 @@ async function main() {
   // Minimal floor: the reverse quote is gross but close settles net of the
   // repaid principal, so a quote-derived floor over-constrains (SlippageExceeded).
   const minOut = 1n;
-  const routerWrite = new ethers.Contract(ROUTER, ROUTER_ABI, trader);
+  const routerWrite: any = new ethers.Contract(ROUTER, ROUTER_ABI, trader);
   let closeTx: ethers.TransactionResponse | null = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -304,7 +304,7 @@ function assert(label: string, ok: boolean, detail: string): void {
 }
 
 /** Public RPC nodes can serve stale state right after a confirmation; poll until cleared. */
-async function waitForCleared(hook: ethers.Contract, traderAddr: string): Promise<{ collateralAmount: bigint }> {
+async function waitForCleared(hook: any, traderAddr: string): Promise<{ collateralAmount: bigint }> {
   const deadline = Date.now() + 15_000;
   let pos = await hook.positions(HOOK_POOL_ID, traderAddr);
   while ((pos.collateralAmount as bigint) !== 0n && Date.now() < deadline) {
@@ -320,7 +320,7 @@ async function selfFill(
   intent: SignedIntent,
   provider: ethers.JsonRpcProvider,
 ): Promise<string | null> {
-  const routerRead = new ethers.Contract(ROUTER, ROUTER_ABI, provider);
+  const routerRead: any = new ethers.Contract(ROUTER, ROUTER_ABI, provider);
   const params = buildSwapParams(intent, solver.address);
   const intentStruct = toIntentStruct(intent);
   const calldata = routerRead.interface.encodeFunctionData("swapWithIntent", [
@@ -336,7 +336,7 @@ async function selfFill(
     console.log(`  sim REVERT: ${formatRevert(e, routerRead.interface)}`);
     return null;
   }
-  const routerWrite = new ethers.Contract(ROUTER, ROUTER_ABI, solver);
+  const routerWrite: any = new ethers.Contract(ROUTER, ROUTER_ABI, solver);
   // Broadcast can hit a lagging node; retry once if the tx reverts on-chain.
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -372,7 +372,7 @@ async function findRecentFillTx(traderAddr: string): Promise<string | null> {
       toBlock: latest,
     });
     if (logs.length === 0) return null;
-    return logs[logs.length - 1].transactionHash;
+    return logs[logs.length - 1]!.transactionHash;
   } catch {
     return null;
   }

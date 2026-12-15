@@ -33,7 +33,7 @@ import {
   USDC,
   WETH,
   getProvider,
-} from "./lib/eswapBase";
+} from "./lib/eswapBase.js";
 
 const AMOUNT_IN = 50_000n; // $0.05 USDC (6 dp)
 const LEVERAGE = 5; // 5x -> $0.25 notional
@@ -255,7 +255,7 @@ async function queryEnso(provider: ethers.JsonRpcProvider): Promise<bigint | nul
 }
 
 async function eswapQuote(provider: ethers.JsonRpcProvider): Promise<bigint | null> {
-  const router = new ethers.Contract(ROUTER, [
+  const router: any = new ethers.Contract(ROUTER, [
     "function quoteExactInput((address,address,uint24,int24,address) key, bool zeroForOne, int128 amountSpecified, uint8 leverage) view returns (int128)",
   ], provider);
   try {

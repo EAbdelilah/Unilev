@@ -80,7 +80,7 @@ function normMap(m: unknown): Record<string, string> {
   if (Array.isArray(m)) {
     for (const p of m as [string, string][]) out[String(p[0]).toLowerCase()] = p[1];
   } else if (m && typeof m === "object") {
-    for (const k of Object.keys(m as object)) out[k.toLowerCase()] = (m as Record<string, string>)[k];
+    for (const k of Object.keys(m as object)) out[k.toLowerCase()] = (m as Record<string, string>)[k] as string;
   }
   return out;
 }

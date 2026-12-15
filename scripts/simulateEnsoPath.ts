@@ -131,11 +131,11 @@ async function queryEnso(): Promise<bigint | null> {
 async function eswapQuote(provider: ethers.Provider): Promise<bigint | null> {
   console.log("\n[2] Eswap core quote — eth_call");
   const quoterCode = await provider.getCode(QUOTER_RAW);
-  const router = new ethers.Contract(ROUTER, ROUTER_ABI, provider);
+  const router: any = new ethers.Contract(ROUTER, ROUTER_ABI, provider);
   try {
     const out = (await router.quoteExactInput(HOOK_POOL_KEY, false, -AMOUNT_IN, LEVERAGE)) as bigint;
     if (quoterCode && quoterCode !== "0x") {
-      const quoter = new ethers.Contract(QUOTER_RAW, QUOTER_ABI, provider);
+      const quoter: any = new ethers.Contract(QUOTER_RAW, QUOTER_ABI, provider);
       try {
         const q = (await quoter.quoteExactInputSingleWithLeverage(USDC, WETH, POOL_FEE, LEVERAGE, -AMOUNT_IN)) as bigint;
         console.log(`    Quoter.quoteExactInputSingleWithLeverage = ${q} WETH`);

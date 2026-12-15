@@ -241,7 +241,7 @@ export async function buildAndSignIntent(
   opts: BuildIntentOpts,
   provider: ethers.Provider,
 ): Promise<SignedIntent> {
-  const router = new ethers.Contract(ROUTER, ROUTER_ABI, provider);
+  const router: any = new ethers.Contract(ROUTER, ROUTER_ABI, provider);
   const borrow = opts.margin * BigInt(opts.leverage - 1);
   const zeroForOne = opts.zeroForOne ?? false;
 

@@ -24,7 +24,7 @@ import {
   getProvider,
   solverWallet,
   traderWallet,
-} from "./lib/eswapBase";
+} from "./lib/eswapBase.js";
 
 const MIN_AMOUNT_OUT_OVERRIDE = process.env.MIN_AMOUNT_OUT ? BigInt(process.env.MIN_AMOUNT_OUT) : null;
 const WAIT_MS = Number(process.env.CLOSE_TRADE_WAIT ?? 60_000);
@@ -41,7 +41,7 @@ async function main() {
   console.log(`Trader: ${trader.address}`);
   console.log(`Solver: ${solver.address}`);
 
-  const hook = new ethers.Contract(HOOK, HOOK_ABI, provider);
+  const hook: any = new ethers.Contract(HOOK, HOOK_ABI, provider);
   const pos = await hook.positions(HOOK_POOL_ID, trader.address);
   const collateral = pos.collateralAmount as bigint;
   const borrowed = pos.borrowedAmount as bigint;
@@ -60,7 +60,7 @@ async function main() {
   const minOut = MIN_AMOUNT_OUT_OVERRIDE ?? 1n;
   console.log(`minAmountOut = ${minOut}`);
 
-  const routerWrite = new ethers.Contract(ROUTER, ROUTER_ABI, trader);
+  const routerWrite: any = new ethers.Contract(ROUTER, ROUTER_ABI, trader);
   console.log(`\nCalling closePosition(hook=${HOOK}, trader=${trader.address}, solver=${solver.address}, minOut=${minOut})...`);
   const tx = (await routerWrite.closePosition(HOOK, HOOK_KEY, trader.address, solver.address, minOut)) as ethers.TransactionResponse;
   console.log(`tx.hash=${tx.hash}`);
@@ -91,7 +91,7 @@ async function waitForPositionState(
   hookAddr: string,
   provider: ethers.JsonRpcProvider,
 ): Promise<{ collateralAmount: bigint; borrowedAmount: bigint }> {
-  const hook = new ethers.Contract(hookAddr, HOOK_ABI, provider);
+  const hook: any = new ethers.Contract(hookAddr, HOOK_ABI, provider);
   const deadline = Date.now() + 15_000;
   let pos = await hook.positions(poolId, traderAddr);
   while ((pos.collateralAmount as bigint) !== 0n && Date.now() < deadline) {

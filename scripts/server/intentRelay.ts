@@ -30,8 +30,8 @@ import http from "node:http";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { ethers } from "ethers";
-import { getProvider } from "../lib/eswapBase";
-import { COW_SETTLEMENT, RawOrder, SCHEMES, Scheme, SETTLEMENT_ABI, checkIntent } from "../lib/intents";
+import { getProvider } from "../lib/eswapBase.js";
+import { COW_SETTLEMENT, RawOrder, SCHEMES, Scheme, SETTLEMENT_ABI, checkIntent } from "../lib/intents.js";
 
 type Status = "open" | "filled" | "expired";
 interface Stored {
@@ -55,7 +55,7 @@ export function createRelay(opts: { provider?: ethers.Provider; maxIntents?: num
     const maxIntents = opts.maxIntents ?? Number(process.env.RELAY_MAX_INTENTS ?? 2000);
     const maxBody = opts.maxBody ?? Number(process.env.RELAY_MAX_BODY ?? 32768);
     const store = new Map<string, Stored>();
-    const settlement = new ethers.Contract(COW_SETTLEMENT, SETTLEMENT_ABI, provider) as unknown as {
+    const settlement: any = new ethers.Contract(COW_SETTLEMENT, SETTLEMENT_ABI, provider) as unknown as {
         filledOrders(uidHash: string): Promise<boolean>;
     };
 

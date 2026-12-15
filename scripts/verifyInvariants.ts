@@ -43,9 +43,9 @@ function assert(label: string, cond: boolean, detail: string) {
 async function main() {
   console.log("=== Stage 5: on-chain invariant verification (Base 8453) ===");
   const provider = new ethers.JsonRpcProvider(RPC);
-  const weth = new ethers.Contract(WETH, ERC20_ABI, provider);
-  const hook = new ethers.Contract(HOOK, HOOK_ABI, provider);
-  const router = new ethers.Contract(ROUTER, ROUTER_ABI, provider);
+  const weth: any = new ethers.Contract(WETH, ERC20_ABI, provider);
+  const hook: any = new ethers.Contract(HOOK, HOOK_ABI, provider);
+  const router: any = new ethers.Contract(ROUTER, ROUTER_ABI, provider);
 
   const intentPath = path.resolve(process.cwd(), "intent.json");
   const fillPath = path.resolve(process.cwd(), "fill.json");

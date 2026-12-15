@@ -48,7 +48,7 @@ import {
   toIntentStruct,
   traderWallet,
   type SignedIntent,
-} from "./lib/eswapBase";
+} from "./lib/eswapBase.js";
 
 const MARGIN = BigInt(process.env.CANARY_MARGIN ?? 50_000n); // $0.05 USDC (6 dp) by default
 const LEVERAGE = 5;
@@ -78,7 +78,7 @@ async function main() {
   console.log(`Solver (W#2)   : ${solver.address}`);
 
   // ─── Preflight: balances & allowances ─────────────────────────────────────
-  const usdc = new ethers.Contract(USDC, ERC20_ABI, provider);
+  const usdc: any = new ethers.Contract(USDC, ERC20_ABI, provider);
   const traderBal = (await usdc.balanceOf(trader.address)) as bigint;
   const traderAllow = (await usdc.allowance(trader.address, ROUTER)) as bigint;
   console.log(`\nTrader USDC balance : ${traderBal} (need >= ${MARGIN})`);
@@ -139,7 +139,7 @@ async function main() {
   const fillId = ethers.keccak256(
     ethers.AbiCoder.defaultAbiCoder().encode(["address", "uint256"], [trader.address, BigInt(intent.value.nonce)]),
   );
-  const routerRead = new ethers.Contract(ROUTER, ROUTER_ABI, provider);
+  const routerRead: any = new ethers.Contract(ROUTER, ROUTER_ABI, provider);
 
   let txHash: string | null = null;
   const deadline = Date.now() + RELAY_WAIT_MS;
@@ -167,7 +167,7 @@ async function main() {
   if (!rcpt) throw new Error("receipt not found");
   if (rcpt.status !== 1) throw new Error("fill tx reverted");
 
-  const hook = new ethers.Contract(HOOK, HOOK_ABI, provider);
+  const hook: any = new ethers.Contract(HOOK, HOOK_ABI, provider);
   const poolIdBytes = HOOK_POOL_ID;
 
   // Assert 1: positions(poolId, trader).collateralAmount > 0.
@@ -216,7 +216,7 @@ async function main() {
   // ─── Optional close (--close) ──────────────────────────────────────────────
   if (CLOSE_AFTER) {
     console.log("\n--- closing position (trader-signed) ---");
-    const routerWrite = new ethers.Contract(ROUTER, ROUTER_ABI, trader);
+    const routerWrite: any = new ethers.Contract(ROUTER, ROUTER_ABI, trader);
     // Minimal floor: the reverse quote is gross but close settles net of the
     // repaid principal, so a quote-derived floor over-constrains.
     const minOut = 1n;
@@ -241,8 +241,8 @@ async function selfFill(
   intent: SignedIntent,
   provider: ethers.JsonRpcProvider,
 ): Promise<string | null> {
-  const routerRead = new ethers.Contract(ROUTER, ROUTER_ABI, provider);
-  const routerWrite = new ethers.Contract(ROUTER, ROUTER_ABI, solver);
+  const routerRead: any = new ethers.Contract(ROUTER, ROUTER_ABI, provider);
+  const routerWrite: any = new ethers.Contract(ROUTER, ROUTER_ABI, solver);
 
   // Ensure the solver's borrow escrow covers the whole notional so the fill
   // draws entirely from escrow (no per-trade solver->router allowance needed).
@@ -280,8 +280,8 @@ async function selfFill(
 
 /** Deposit USDC into the solver's borrow escrow (targets 2x borrow headroom). */
 async function ensureEscrow(
-  routerRead: ethers.Contract,
-  routerWrite: ethers.Contract,
+  routerRead: any,
+  routerWrite: any,
   solver: ethers.Wallet,
   requiredBorrow: bigint,
 ): Promise<void> {
@@ -291,7 +291,7 @@ async function ensureEscrow(
     console.log(`  escrow ${escrow} >= target ${target} — OK`);
     return;
   }
-  const usdc = new ethers.Contract(USDC, ERC20_ABI, solver);
+  const usdc: any = new ethers.Contract(USDC, ERC20_ABI, solver);
   const bal = (await usdc.balanceOf(solver.address)) as bigint;
   let need = target - escrow;
   if (need > bal) need = bal;
@@ -335,7 +335,7 @@ async function findFillTx(traderAddr: string, intent: SignedIntent): Promise<str
     });
     if (logs.length === 0) return null;
     // Return the most recent matching log's tx hash.
-    return logs[logs.length - 1].transactionHash;
+    return logs[logs.length - 1]!.transactionHash;
   } catch (e) {
     console.log(`  log scan failed: ${(e as Error).message}`);
     return null;
