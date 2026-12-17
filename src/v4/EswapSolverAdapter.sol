@@ -51,6 +51,7 @@ contract EswapSolverAdapter {
     }
 
     constructor(address _hook) {
+        require(_hook != address(0), "zero hook");
         hook = _hook;
         DOMAIN_SEPARATOR = keccak256(
             abi.encode(

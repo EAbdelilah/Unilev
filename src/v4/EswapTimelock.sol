@@ -78,6 +78,9 @@ contract EswapTimelock {
 
     /// @notice Execute a queued transaction after its eta has passed.
     function execute(address target, bytes calldata data, uint256 eta) external onlyAdmin {
+        // A call to address(0) succeeds with empty returndata and would be
+        // recorded as an executed transaction.
+        require(target != address(0), "zero target");
         bytes32 txHash = keccak256(abi.encode(target, data, eta));
         if (!queued[txHash]) revert TransactionNotQueued();
         if (block.timestamp < eta) revert NotReady();

@@ -71,6 +71,9 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
     constructor(IPoolManager _manager, IPriceFeedLogic _priceFeed, address _logic2, address _logic3)
         BaseHook(_manager)
     {
+        // A zero logic address would make the fallback delegatecall to an empty
+        // account "succeed" with empty returndata, silently no-oping settlement.
+        require(_logic2 != address(0) && _logic3 != address(0), "logic zero");
         priceFeed = _priceFeed;
         logic2 = _logic2;
         logic3 = _logic3;

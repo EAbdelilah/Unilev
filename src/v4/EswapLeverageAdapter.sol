@@ -108,18 +108,18 @@ contract EswapLeverageAdapter is Ownable {
         emit PoolRegistered(tokenIn, tokenOut, fee);
     }
 
-    function setDefaultSolver(address _solver) external onlyOwner {
-        if (_solver == address(0)) revert ZeroAddress();
-        defaultSolver = _solver;
-        emit DefaultSolverSet(_solver);
+    function setDefaultSolver(address solver_) external onlyOwner {
+        if (solver_ == address(0)) revert ZeroAddress();
+        defaultSolver = solver_;
+        emit DefaultSolverSet(solver_);
     }
 
     /// @dev [AUDIT HIGH-7] Owner sets the fallback solver used when the default
     ///      is unset, so a single solver failure cannot halt aggregator trading.
-    function setBackupSolver(address _solver) external onlyOwner {
-        if (_solver == address(0)) revert ZeroAddress();
-        backupSolver = _solver;
-        emit BackupSolverSet(_solver);
+    function setBackupSolver(address solver_) external onlyOwner {
+        if (solver_ == address(0)) revert ZeroAddress();
+        backupSolver = solver_;
+        emit BackupSolverSet(solver_);
     }
 
     /// @notice [AUDIT F-02] Approve (or revoke) an aggregator/relay that may

@@ -5,7 +5,7 @@
 | Tool | Status | Command |
 |---|---|---|
 | `forge lint` (built-in) | available | `forge lint src/v4` |
-| Slither | NOT available in this environment (no Python installation, only the Microsoft Store stub) | `pip install slither-analyzer && slither . --compile-force-framework foundry` on a Python-capable machine |
+| Slither | available via the real Python 3.12 install behind the `py` launcher | `slither . --compile-force-framework foundry` |
 | Solhint | not installed (`node_modules` absent) | `npx solhint 'src/v4/**/*.sol'` after `npm install` |
 | Yul/IR inspection | available | `forge inspect <contract> irOptimized` |
 
@@ -27,6 +27,50 @@ candidate.
   - `note[pascal-case-struct]`: 1
 
 No production finding other than `unsafe-typecast` is a correctness warning.
+
+## Slither
+
+Command (from the project root, default profile):
+
+```
+slither . --compile-force-framework foundry
+```
+
+Result: **354 contracts analyzed with 101 detectors, 2743 results**. 1614 of the
+raw finding lines touch production files (the rest are legacy test contracts).
+Solc IR generation errors occurred only in fork TEST files
+(`_seedLiquidity`, `setUp`, ...), never in a production contract.
+
+Production findings by detector (raw line counts):
+
+| Detector | Count | Triage |
+|---|---|---|
+| `reentrancy-vulnerabilities-1/3/4` | 846 | Mostly "state written after external call" / view reentrancy. The hook and router use transient/ReentrancyGuard locks on settlement entrypoints. Requires manual review per call site - the auditor's job. |
+| `uninitialized-state-variables` | 115 | FALSE POSITIVE for the mirrored hook/logic storage: those slots are written through delegatecall from the logic contracts (Slither analyzes each contract alone). |
+| `unused-return` | 108 | Benign: `manager.unlock/settle`, `swapMultiPoolFor*` return values are intentionally ignored. No unchecked raw ERC20 transfer found in this sample. |
+| `block-timestamp` | 81 | Intended (pause expiry, deadlines, cached-price age). |
+| `low-level-calls` | 56 | Intended (PoolManager, aggregator proxies, native transfers) with return checks. |
+| `unused-state-variable` | 52 | Mirrored storage slots (see above) and legacy compat fields. |
+| `calls-inside-a-loop` | 46 | Keeper scans, watch lists, settlement sweeps - bounded by design. |
+| `arbitrary-from-in-transferfrom` | 22 | Intended: `from` is the trusted trader/solver after consent checks (`_swapCallback`, settlements, adapter). |
+| `missing-zero-address-validation` | 22 | Review each; most are constructor/config setters that already validate elsewhere. |
+| `divide-before-multiply` | 12 | Fee math `(amount*bps)/10000` then share split (rounding down, conservative) and intentional tick grid truncation. |
+| `controlled-delegatecall` | 4 | FALSE POSITIVE: targets are the immutable `hookLogic`/`logic2`; selectors are fixed by `abi.encodeCall` and the fallback allowlist. |
+| `incorrect-return-in-assembly` | 2 | FALSE POSITIVE: `_delegateToLogic` intentionally `return`s from the function in assembly. |
+| `dangerous-strict-equalities` | 6 | Reviewed: pause expiry comparisons, zero-amount checks and queue `assets == 0` (handles by returning shares). |
+| `local-variable-shadowing` | 4 | Style (`_solver` parameter vs `_solver()`). |
+| others (naming, assembly, dead code, inheritance, complexity, lock-ether, events, digits, cache) | ~250 | Informational / style / intentional gas patterns. |
+
+### Findings fixed in this pass
+
+1. `missing-zero-address-validation` - added guards where a zero value would be dereferenced or silently no-op:
+   - `EswapMarginHookLogic` constructor: `_logic2`/`_logic3` must be non-zero (a zero target would make the fallback delegatecall "succeed" with empty returndata).
+   - `EswapTimelock.execute`: zero target rejected (a call to address(0) succeeds silently).
+   - `EswapSolverAdapter` constructor: zero hook rejected.
+   - `EswapCoWSettlement` constructor: zero router/settlement rejected.
+   - Left as-is (zero is meaningful): `PriceFeed.setSequencerUptimeFeed` (zero disables the guard) and the TWAP anchor constructors (validated at deployment).
+2. `EswapLeverageAdapter` parameter shadowing - renamed `_solver` to `solver_` in `setDefaultSolver`/`setBackupSolver`.
+3. Reentrancy clusters - must be reviewed per call site during the external audit; the highest-risk ones are the settlement/payout paths in `EswapMarginHookLogic2` and vault attribution in `EswapRouter`.
 
 ## `unsafe-typecast` triage (91 production findings)
 

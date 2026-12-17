@@ -160,6 +160,7 @@ contract EswapCoWSettlement is CowSigning {
     /// @param _router          The EswapRouter executing the fill.
     /// @param _gpv2Settlement  The canonical CoW GPv2Settlement address.
     constructor(EswapRouter _router, address _gpv2Settlement) CowSigning(_gpv2Settlement) {
+        require(address(_router) != address(0) && _gpv2Settlement != address(0), "zero address");
         router = _router;
         gpv2Settlement = _gpv2Settlement;
     }
