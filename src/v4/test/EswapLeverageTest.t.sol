@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test} from "./BaseV4Test.t.sol";
 import {BeforeSwapDelta} from "../types/BeforeSwapDelta.sol";
@@ -30,7 +31,7 @@ contract EswapLeverageTest is BaseV4Test {
             data
         );
 
-        (address trader, uint256 collateral, uint256 borrow, uint8 lev,,,,,) = hook.positions(key.toId(), address(this));
+        (address trader, uint256 collateral, uint256 borrow, uint8 lev,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertEq(trader, address(this));
         assertEq(borrow, 0);
         assertEq(lev, 1);
@@ -51,7 +52,7 @@ contract EswapLeverageTest is BaseV4Test {
             data
         );
 
-        (, uint256 collateral, uint256 borrow, uint8 lev,,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertEq(borrow, 1 ether);
         assertEq(lev, 2);
         assertTrue(collateral > 0);
@@ -71,7 +72,7 @@ contract EswapLeverageTest is BaseV4Test {
             data
         );
 
-        (, uint256 collateral, uint256 borrow, uint8 lev,,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertEq(borrow, 4 ether);
         assertEq(lev, 5);
         assertTrue(collateral > 0);

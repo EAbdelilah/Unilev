@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 /**
  * @title EswapTradingScenariosTest
@@ -133,12 +134,12 @@ contract EswapTradingScenariosTest is BaseV4Test {
 
         int128 posDelta = recoveredDelta > 0 ? recoveredDelta : -recoveredDelta;
         manager.setNextSwapDelta(posDelta, posDelta);
-        hook.executeLiquidation(key, trader, 0, address(this));
+        V5LegacyCompat.executeLiquidation(address(hook), key, trader, 0, address(this));
     }
 
     /// @dev Assert position is fully zeroed out after close/liquidation
     function _assertPositionGone(address trader) internal view {
-        (address t, uint256 col,,,,,,,) = hook.positions(key.toId(), trader);
+        (address t, uint256 col,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertEq(t, address(0), "trader not zeroed");
         assertEq(col, 0, "collateral not zeroed");
     }
@@ -168,7 +169,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token0), 2e18);
         priceFeed.setPrice(address(token1), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertTrue(isLong, "should be long");
         assertEq(lev, 1, "leverage should be 1");
         assertEq(borrow, 0, "1x has no borrow");
@@ -186,7 +187,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token0), 0.5e18);
         priceFeed.setPrice(address(token1), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertTrue(isLong);
         assertEq(lev, 1);
         assertEq(borrow, 0, "1x: no borrow, so cannot be liquidated even at loss");
@@ -202,7 +203,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token0), 0.01e18);
         priceFeed.setPrice(address(token1), 100e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         EswapMarginHook.Position memory pos = _buildPos(collateral, borrow, lev, true);
         // borrow = 0, so borrowedValueUSD = 0, threshold never crossed
         assertFalse(hook.isLiquidatable(pos, key), "1x: no leverage = no liquidation risk");
@@ -217,7 +218,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token0), 1.5e18);
         priceFeed.setPrice(address(token1), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertTrue(isLong);
         assertEq(lev, 2);
         assertTrue(borrow > 0, "2x has borrow");
@@ -234,7 +235,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token0), 0.8e18);
         priceFeed.setPrice(address(token1), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertTrue(isLong);
         EswapMarginHook.Position memory pos = _buildPos(collateral, borrow, lev, true);
         // 2x: collateral ~1.99e, borrow ~1e. At 0.8 price: collValue=1.592, borrowValue=1 => 159.2 > 115 → safe
@@ -249,7 +250,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token0), 0.4e18);
         priceFeed.setPrice(address(token1), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         EswapMarginHook.Position memory pos = _buildPos(collateral, borrow, lev, true);
         assertTrue(hook.isLiquidatable(pos, key), "2x long: should be liquidatable after 60% drop");
 
@@ -266,7 +267,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token0), 1.4e18);
         priceFeed.setPrice(address(token1), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertTrue(isLong);
         assertEq(lev, 3);
         EswapMarginHook.Position memory pos = _buildPos(collateral, borrow, lev, true);
@@ -280,7 +281,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token0), 0.85e18);
         priceFeed.setPrice(address(token1), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertTrue(isLong);
         EswapMarginHook.Position memory pos = _buildPos(collateral, borrow, lev, true);
         // collateral ~2.985 @ 0.85 = 2.537, borrow ~2: 253.7 > 230 → safe
@@ -294,7 +295,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token0), 0.5e18);
         priceFeed.setPrice(address(token1), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         EswapMarginHook.Position memory pos = _buildPos(collateral, borrow, lev, true);
         assertTrue(hook.isLiquidatable(pos, key), "3x long: liquidatable after 50% drop");
 
@@ -311,7 +312,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token0), 1.3e18);
         priceFeed.setPrice(address(token1), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertTrue(isLong);
         assertEq(lev, 4);
         EswapMarginHook.Position memory pos = _buildPos(collateral, borrow, lev, true);
@@ -325,7 +326,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token0), 0.9e18);
         priceFeed.setPrice(address(token1), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertTrue(isLong);
         EswapMarginHook.Position memory pos = _buildPos(collateral, borrow, lev, true);
         assertFalse(hook.isLiquidatable(pos, key), "4x losing but not yet at liquidation");
@@ -338,7 +339,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token0), 0.6e18);
         priceFeed.setPrice(address(token1), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         EswapMarginHook.Position memory pos = _buildPos(collateral, borrow, lev, true);
         assertTrue(hook.isLiquidatable(pos, key), "4x long: liquidatable after 40% drop");
 
@@ -355,7 +356,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token0), 1.25e18);
         priceFeed.setPrice(address(token1), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertTrue(isLong);
         assertEq(lev, 5);
         EswapMarginHook.Position memory pos = _buildPos(collateral, borrow, lev, true);
@@ -369,7 +370,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token0), 0.95e18);
         priceFeed.setPrice(address(token1), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertTrue(isLong);
         EswapMarginHook.Position memory pos = _buildPos(collateral, borrow, lev, true);
         // collateral ~4.975 * 0.95 = 4.726, borrow ~4: 472.6 > 460 — tight, but above threshold
@@ -383,7 +384,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token0), 0.7e18);
         priceFeed.setPrice(address(token1), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         EswapMarginHook.Position memory pos = _buildPos(collateral, borrow, lev, true);
         assertTrue(hook.isLiquidatable(pos, key), "5x long: liquidatable after 30% drop");
 
@@ -419,7 +420,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token1), 1.5e18);
         priceFeed.setPrice(address(token0), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertFalse(isLong, "should be short");
         assertEq(lev, 1);
         assertEq(borrow, 0, "1x: no borrow");
@@ -436,7 +437,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token1), 0.7e18);
         priceFeed.setPrice(address(token0), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertFalse(isLong);
         assertEq(borrow, 0, "1x: no borrow, loss is unrealized only");
 
@@ -451,7 +452,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token1), 0.01e18);
         priceFeed.setPrice(address(token0), 100e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev,,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         EswapMarginHook.Position memory pos = _buildPos(collateral, borrow, lev, false);
         assertFalse(hook.isLiquidatable(pos, key), "1x short: no leverage = no liquidation");
     }
@@ -465,7 +466,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token1), 1.5e18);
         priceFeed.setPrice(address(token0), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertFalse(isLong);
         assertEq(lev, 2);
         assertTrue(borrow > 0);
@@ -481,7 +482,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token1), 0.8e18);
         priceFeed.setPrice(address(token0), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertFalse(isLong);
         EswapMarginHook.Position memory pos = _buildPos(collateral, borrow, lev, false);
         assertFalse(hook.isLiquidatable(pos, key), "2x short: small loss, not liquidatable");
@@ -494,7 +495,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token1), 0.4e18);
         priceFeed.setPrice(address(token0), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         EswapMarginHook.Position memory pos = _buildPos(collateral, borrow, lev, false);
         assertTrue(hook.isLiquidatable(pos, key), "2x short: liquidatable after 60% token1 drop");
 
@@ -510,7 +511,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token1), 1.4e18);
         priceFeed.setPrice(address(token0), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertFalse(isLong);
         assertEq(lev, 3);
         EswapMarginHook.Position memory pos = _buildPos(collateral, borrow, lev, false);
@@ -524,7 +525,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token1), 0.85e18);
         priceFeed.setPrice(address(token0), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertFalse(isLong);
         EswapMarginHook.Position memory pos = _buildPos(collateral, borrow, lev, false);
         assertFalse(hook.isLiquidatable(pos, key), "3x short: losing but still safe");
@@ -537,7 +538,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token1), 0.5e18);
         priceFeed.setPrice(address(token0), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         EswapMarginHook.Position memory pos = _buildPos(collateral, borrow, lev, false);
         assertTrue(hook.isLiquidatable(pos, key), "3x short: liquidatable after 50% drop");
 
@@ -553,7 +554,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token1), 1.3e18);
         priceFeed.setPrice(address(token0), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertFalse(isLong);
         assertEq(lev, 4);
         EswapMarginHook.Position memory pos = _buildPos(collateral, borrow, lev, false);
@@ -567,7 +568,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token1), 0.9e18);
         priceFeed.setPrice(address(token0), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertFalse(isLong);
         EswapMarginHook.Position memory pos = _buildPos(collateral, borrow, lev, false);
         assertFalse(hook.isLiquidatable(pos, key), "4x short: 10% loss, borderline but safe");
@@ -580,7 +581,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token1), 0.6e18);
         priceFeed.setPrice(address(token0), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         EswapMarginHook.Position memory pos = _buildPos(collateral, borrow, lev, false);
         assertTrue(hook.isLiquidatable(pos, key), "4x short: liquidatable after 40% drop");
 
@@ -596,7 +597,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token1), 1.25e18);
         priceFeed.setPrice(address(token0), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertFalse(isLong);
         assertEq(lev, 5);
         EswapMarginHook.Position memory pos = _buildPos(collateral, borrow, lev, false);
@@ -610,7 +611,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token1), 0.95e18);
         priceFeed.setPrice(address(token0), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertFalse(isLong);
         EswapMarginHook.Position memory pos = _buildPos(collateral, borrow, lev, false);
         assertFalse(hook.isLiquidatable(pos, key), "5x short: 5% loss, not yet liquidatable");
@@ -623,7 +624,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         priceFeed.setPrice(address(token1), 0.7e18);
         priceFeed.setPrice(address(token0), 1e18);
 
-        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrow, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         EswapMarginHook.Position memory pos = _buildPos(collateral, borrow, lev, false);
         assertTrue(hook.isLiquidatable(pos, key), "5x short: liquidatable after 30% drop");
 
@@ -639,6 +640,7 @@ contract EswapTradingScenariosTest is BaseV4Test {
         returns (EswapMarginHook.Position memory)
     {
         return EswapMarginHook.Position({
+            poolId: PoolId.wrap(bytes32(0)),
             trader: address(0), // unused in isLiquidatable
             collateralAmount: collateral,
             borrowedAmount: borrow,

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test, PriceFeedMock, ERC20Mock} from "./BaseV4Test.t.sol";
 import {PoolManagerCallbackMock} from "./mocks/PoolManagerMock.sol";
@@ -158,12 +159,12 @@ minAmountOut: 0
 
         // Position opened on the UNSEEDED hook pool with the expected accounting.
         (address posTrader, uint256 collateral, uint256 borrowed, uint8 posLeverage,,,,, uint128 liquidity) =
-            hook.positions(key.toId(), trader);
+            V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertEq(posTrader, trader);
         assertEq(posLeverage, leverage);
         assertEq(borrowed, margin * (leverage - 1));
         assertEq(collateral, (28 ether * 9990) / 10000);
-        assertGt(liquidity, 0, "deployCollateral should deploy the position liquidity");
+        assertEq(liquidity, 0, "V5: no rehypothecation band deployed");
 
         // [FIX V2] Single-pool execution: exactly ONE swap on the hook pool,
         // carrying the router's margin amount and hookData. The standard pool is
@@ -215,12 +216,13 @@ minAmountOut: 0
         vm.stopPrank();
 
         (address posTrader, uint256 collateral, uint256 borrowed,, bool isLong,,,, uint128 liquidity) =
-            hook.positions(key.toId(), trader);
+            V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertEq(posTrader, trader);
         assertTrue(isLong, "base currency unset -> currency0 buy must be a LONG");
         assertEq(borrowed, margin * (leverage - 1));
         assertEq(collateral, (28 ether * 9990) / 10000);
-        assertGt(liquidity, 0);
+        // V5: rehypothecation removed - no LP band is deployed.
+        assertEq(liquidity, 0);
 
         // [FIX V2] Single-pool execution: exactly ONE swap on the hook pool.
         assertEq(manager.swapCallsLength(), 1, "router must perform exactly one swap");
@@ -312,15 +314,15 @@ minAmountOut: 0
 
         // Verify position details
         (address posTrader, uint256 collateral, uint256 borrowed, uint8 posLeverage,,,,, uint128 liquidity) =
-            hook.positions(key.toId(), trader);
+            V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertEq(posTrader, trader);
         assertEq(posLeverage, leverage);
         assertEq(borrowed, margin * (leverage - 1));
         assertEq(collateral, (48 ether * 9990) / 10000);
-        assertGt(liquidity, 0, "deployCollateral should deploy the position liquidity");
+        assertEq(liquidity, 0, "V5: no rehypothecation band deployed");
 
         // Verify Solver Debt registration
-        (address debtSolver, uint256 principal, uint256 yield) = hook.solverDebts(key.toId(), trader, solver);
+        (address debtSolver, uint256 principal, uint256 yield) = V5LegacyCompat.solverDebts(address(hook), key.toId(), trader, solver);
         assertEq(debtSolver, solver);
         assertEq(principal, margin * (leverage - 1));
         assertEq(yield, 0);
@@ -348,17 +350,17 @@ minAmountOut: 0
 
         // Execute Close
         vm.startPrank(trader);
-        router.closePosition(address(hook), key, trader, solver, 0);
+        V5LegacyCompat.routerClosePosition(address(router), address(hook), key, trader, solver, 0);
         vm.stopPrank();
 
         // Verify position is cleared
-        (posTrader, collateral, borrowed,,,,,,) = hook.positions(key.toId(), trader);
+        (posTrader, collateral, borrowed,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertEq(posTrader, address(0));
         assertEq(collateral, 0);
         assertEq(borrowed, 0);
 
         // Verify Solver Debt is cleared
-        (debtSolver, principal, yield) = hook.solverDebts(key.toId(), trader, solver);
+        (debtSolver, principal, yield) = V5LegacyCompat.solverDebts(address(hook), key.toId(), trader, solver);
         assertEq(debtSolver, address(0));
         assertEq(principal, 0);
         assertEq(yield, 0);

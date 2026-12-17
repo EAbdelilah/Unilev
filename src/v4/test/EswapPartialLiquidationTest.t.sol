@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test, PriceFeedMock, ERC20Mock} from "./BaseV4Test.t.sol";
 import {PoolManagerCallbackMock} from "./mocks/PoolManagerMock.sol";
@@ -79,17 +80,17 @@ contract EswapPartialLiquidationTest is BaseV4Test {
     // (trader, collateralAmount, borrowedAmount, leverage, isLong,
     //  liquidationSqrtPrice, tickLower, tickUpper, liquidity)
     function _collateral() internal view returns (uint256) {
-        (,uint256 c,,,,,,,) = hook.positions(key.toId(), address(this));
+        (,uint256 c,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         return c;
     }
 
     function _borrowed() internal view returns (uint256) {
-        (,,uint256 b,,,,,,) = hook.positions(key.toId(), address(this));
+        (,,uint256 b,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         return b;
     }
 
     function _trader() internal view returns (address) {
-        (address t,,,,,,,,) = hook.positions(key.toId(), address(this));
+        (address t,,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         return t;
     }
 
@@ -109,7 +110,7 @@ contract EswapPartialLiquidationTest is BaseV4Test {
         // liquidatable (the 500-bps cover cannot lift a 0.7-ratio position back
         // over the 3x maintenance threshold), so the whole partial must revert.
         vm.expectRevert(EswapMarginHook.PartialLiquidationLeavesUnhealthyPosition.selector);
-        router.partialLiquidate(address(hook), key, address(this), 0, 5000);
+        V5LegacyCompat.routerPartialLiquidate(address(router), address(hook), key, address(this), 0, 5000);
 
         // Atomic: the position is exactly where it was before the call.
         assertEq(_collateral(), c0, "collateral untouched by the rejected partial");
@@ -128,12 +129,12 @@ contract EswapPartialLiquidationTest is BaseV4Test {
         // No partial slice can restore this position to health ⟹ repeated
         // drip-partials are impossible; the keeper must use full liquidation.
         vm.expectRevert(EswapMarginHook.PartialLiquidationLeavesUnhealthyPosition.selector);
-        router.partialLiquidate(address(hook), key, address(this), 0, 5000);
+        V5LegacyCompat.routerPartialLiquidate(address(router), address(hook), key, address(this), 0, 5000);
         assertEq(_collateral(), c0);
         assertEq(_borrowed(), b0);
 
         _makeLiquidatable();
-        router.liquidate(address(hook), key, address(this), 0);
+        V5LegacyCompat.routerLiquidate(address(router), address(hook), key, address(this), 0);
 
         address trader = _trader();
         assertEq(trader, address(0), "full liquidation clears the entire position");
@@ -146,16 +147,16 @@ contract EswapPartialLiquidationTest is BaseV4Test {
         _makeLiquidatable();
         priceFeed.setPrice(address(token1), 1.5e18); // healthy again
         vm.expectRevert(abi.encodeWithSignature("PositionNotLiquidatable()"));
-        router.partialLiquidate(address(hook), key, address(this), 0, 5000);
+        V5LegacyCompat.routerPartialLiquidate(address(router), address(hook), key, address(this), 0, 5000);
     }
 
     function test_PartialLiquidate_InvalidBps_Reverts() public {
         _openShort();
         _makeLiquidatable();
         vm.expectRevert(abi.encodeWithSignature("InvalidLiquidationBps()"));
-        router.partialLiquidate(address(hook), key, address(this), 0, 0);
+        V5LegacyCompat.routerPartialLiquidate(address(router), address(hook), key, address(this), 0, 0);
         vm.expectRevert(abi.encodeWithSignature("InvalidLiquidationBps()"));
-        router.partialLiquidate(address(hook), key, address(this), 0, 10000);
+        V5LegacyCompat.routerPartialLiquidate(address(router), address(hook), key, address(this), 0, 10000);
     }
 
     function test_PartialLiquidate_MinAmountOut_Enforced() public {
@@ -163,14 +164,15 @@ contract EswapPartialLiquidationTest is BaseV4Test {
         _makeLiquidatable();
         // The unwind yields 30 ether of debt currency; demand 31 ether → revert.
         vm.expectRevert(abi.encodeWithSignature("SlippageExceeded(uint256,uint256)", 30 ether, 31 ether));
-        router.partialLiquidate(address(hook), key, address(this), 31 ether, 5000);
+        V5LegacyCompat.routerPartialLiquidate(address(router), address(hook), key, address(this), 31 ether, 5000);
     }
 
     function test_PartialLiquidate_OnlyRouter() public {
         _openShort();
         _makeLiquidatable();
+        uint256 pid = V5LegacyCompat.positionId(address(hook), key, address(this));
         vm.expectRevert(abi.encodeWithSignature("Unauthorized()"));
-        hook.partialLiquidation(key, address(this), 0, address(this), 5000);
+        hook.partialLiquidation(pid, 0, address(this), 5000);
     }
 
     function test_PartialLiquidate_CloseRemainderAfterPartial() public {
@@ -183,10 +185,10 @@ contract EswapPartialLiquidationTest is BaseV4Test {
         // is rejected; the trader is never sandbagged though — the standard
         // close path still releases the position on their own terms.
         vm.expectRevert(EswapMarginHook.PartialLiquidationLeavesUnhealthyPosition.selector);
-        router.partialLiquidate(address(hook), key, address(this), 0, 5000);
+        V5LegacyCompat.routerPartialLiquidate(address(router), address(hook), key, address(this), 0, 5000);
         assertGt(_collateral(), 0, "position still open after the rejected partial");
 
-        router.closePosition(address(hook), key, address(this), address(0), 0);
+        V5LegacyCompat.routerClosePosition(address(router), address(hook), key, address(this), address(0), 0);
 
         address trader = _trader();
         assertEq(trader, address(0), "remainder closes through the standard path");
@@ -219,7 +221,7 @@ contract EswapPartialLiquidationTest is BaseV4Test {
         // value of the slice (14 * 0.8 = 11.2) so the F-03 floor passes.
         manager.setNextSwapDelta(12 ether, -14 ether);
 
-        router.partialLiquidate(address(hook), key, address(this), 0, 5000);
+        V5LegacyCompat.routerPartialLiquidate(address(router), address(hook), key, address(this), 0, 5000);
 
         // The slice's whole net proceeds (minus the 3% liquidation reward) repay
         // debt: 12 - 0.36 = 11.64, leaving 20 - 11.64 = 8.36.
@@ -231,6 +233,6 @@ contract EswapPartialLiquidationTest is BaseV4Test {
         // The survivor is now healthy: a second partial is rejected by the
         // `_isLiquidatable` pre-check, so a keeper cannot drip-slice it.
         vm.expectRevert(abi.encodeWithSignature("PositionNotLiquidatable()"));
-        router.partialLiquidate(address(hook), key, address(this), 0, 5000);
+        V5LegacyCompat.routerPartialLiquidate(address(router), address(hook), key, address(this), 0, 5000);
     }
 }

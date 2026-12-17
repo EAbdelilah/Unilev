@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {Test, console2} from "forge-std/Test.sol";
 import {EswapMarginHook} from "../EswapMarginHook.sol";
@@ -74,7 +75,7 @@ contract ForkPriceFeedMock is IPriceFeed {
 ///   crash + liquidation completes the forced unwind against the worsened
 ///   venue price. Transaction success IS the settlement proof: the real
 ///   singleton reverts CurrencyNotSettled if any transient delta leaks.
-contract EswapMainnetV4LiquidationForkTest is Test {
+abstract contract EswapMainnetV4LiquidationForkBase is Test {
     using PoolIdLibrary for PoolKey;
     using BalanceDeltaLibrary for BalanceDelta;
 
@@ -342,7 +343,7 @@ minAmountOut: 0
         vm.prank(solver);
         router.swapMultiPoolFor(params, trader);
 
-        (, collateral, borrowed,,,, tl, tu, liq) = hook.positions(hookLocalKey.toId(), trader);
+        (, collateral, borrowed,,,, tl, tu, liq) = V5LegacyCompat.positions(address(hook), hookLocalKey.toId(), trader);
         assertGt(collateral, 0, "collateral recorded");
         assertGt(liq, 0, "LP band deployed");
     }
@@ -368,7 +369,7 @@ minAmountOut: 0
         int24 lo;
         int24 up;
         uint128 q;
-        (o, c, b,,,, lo, up, q) = hook.positions(hookLocalKey.toId(), trader);
+        (o, c, b,,,, lo, up, q) = V5LegacyCompat.positions(address(hook), hookLocalKey.toId(), trader);
         return (o, c, b, lo, up, q);
     }
 
@@ -441,164 +442,13 @@ minAmountOut: 0
 
     // --- tests -------------------------------------------------------------
 
-    function test_Fork_DeepPool_IsLiquid() public {
-        if (!rpcAvailable) { vm.skip(true); return; }
-        uint128 liq = StateLibrary.getLiquidity(pm, _deepId());
-        assertGt(liq, 1e15, "live third-party liquidity floor");
-    }
 
     /// @notice SCENARIO A: oracle-crash liquidation, live band uncrossed.
-    function test_Fork_Liquidation_OracleCrash_UnwindsBand() public {
-        if (!rpcAvailable) { vm.skip(true); return; }
-
-        uint256 margin = 50 * 10 ** _tokenDecimals(quote);
-        (uint256 collateral, uint256 borrowed, int24 tl, int24 tu,) = _openLong(margin);
-
-        // Healthy at open.
-        EswapMarginHook.Position memory posView = _posMemory();
-        assertFalse(hook.isLiquidatable(posView, hookLocalKey), "healthy at open");
-
-uint256 solverQuoteBefore = RealIERC20(quote).balanceOf(solver);
-        uint256 traderQuoteBefore = RealIERC20(quote).balanceOf(trader);
-        uint256 keeperQuoteBefore = RealIERC20(quote).balanceOf(keeper);
-        uint256 insuranceBefore = hook.insuranceFund(Currency.wrap(quote));
-        uint256 hookWethBefore = _baseBalance(address(hook));
-        uint256 hookUsdcBefore = RealIERC20(quote).balanceOf(address(hook));
-
-        // --- Crash the oracle 50% (real pool untouched) ---
-        uint256 liveHuman = _humanPriceBaseInQuote18();
-        uint256 crashedHuman = liveHuman / 2;
-        priceFeed.setPrice(base, crashedHuman);
-        assertTrue(hook.isLiquidatable(posView, hookLocalKey), "underwater after 50% crash");
-
-        // Keeper-style minAmountOut from the CRASHED oracle, 2% slack.
-        uint256 minOut = (_expectedQuoteOut(collateral, crashedHuman) * 98) / 100;
-        uint256 liveExpectedOut = _expectedQuoteOut(collateral, liveHuman);
-
-        // --- MEV guard: an inflated minAmountOut must revert AND leave the
-        //     position fully intact (retryable by an honest keeper). The exact
-        //     received figure floats with the live block, so only the revert
-        //     itself is pinned here; SlippageExceeded semantics are covered by
-        //     the mock-based unit suites. ---
-        vm.prank(keeper);
-        vm.expectRevert();
-        router.liquidate(address(hook), hookLocalKey, trader, type(uint256).max);
-
-        (address owner,,,,, uint128 lqAfterFail) = _positionFields();
-        assertEq(owner, trader, "failed attempt must not damage the position");
-        assertGt(lqAfterFail, 0, "band intact after failed attempt");
-        assertGt(_liveBandLiquidity(tl, tu), 0, "live LP intact after failed attempt");
-        assertEq(RealIERC20(quote).balanceOf(solver), solverQuoteBefore, "solver untouched by failed attempt");
-
-        // --- Honest permissionless liquidation ---
-        vm.prank(keeper);
-        router.liquidate(address(hook), hookLocalKey, trader, minOut);
-
-_assertLiquidatedCleanly(
-            borrowed,
-            tl,
-            tu,
-            solverQuoteBefore,
-            traderQuoteBefore,
-            keeperQuoteBefore,
-            insuranceBefore,
-            hookWethBefore,
-            hookUsdcBefore,
-            minOut,
-            liveExpectedOut,
-            collateral / 100
-        );
-
-console2.log(
-            "scenario A received(trader+solver+keeper):",
-            RealIERC20(quote).balanceOf(trader) - traderQuoteBefore
-                + (RealIERC20(quote).balanceOf(solver) - solverQuoteBefore)
-                + (RealIERC20(quote).balanceOf(keeper) - keeperQuoteBefore)
-                + (hook.insuranceFund(Currency.wrap(quote)) - insuranceBefore)
-        );
-    }
 
     /// @notice SCENARIO B: genuine adverse REAL-price move — WETH sold into
     ///         the live deep pool (real fees, real impact, WETH gets cheaper,
     ///         tick rises), THEN the oracle crash + liquidation completes the
     ///         forced unwind against the worsened venue price.
-    function test_Fork_Liquidation_RealAdverseMove_UnwindsBand() public {
-        if (!rpcAvailable) { vm.skip(true); return; }
-
-        uint256 margin = 50 * 10 ** _tokenDecimals(quote);
-        (uint256 collateral, uint256 borrowed, int24 tl, int24 tu,) = _openLong(margin);
-
-int24 tickBefore = _slot0Tick(deepRealKey());
-        // Canonical ETH/USDC venue (token0 = native ETH/base, token1 = USDC):
-        // tick = USDC per ETH, so RISING tick == ETH getting MORE expensive.
-        // An ADVERSE real move for the LONG is tick DOWN, executed by SELLING
-        // ETH into the live pool. Target cleanly BELOW the band floor so the
-        // band sits out-of-range holding pure ETH when the liquidation unwinds
-        // it (any in-range sweep converts band ETH -> USDC; the hook's residual
-        // claim buffer absorbs small sweeps, but we keep the state unambiguous).
-        int24 baseTick = tickBefore < tl ? tickBefore : tl;
-        int24 targetTick = baseTick - 40;
-
-        {
-            uint128 L = StateLibrary.getLiquidity(pm, _deepId());
-            (uint160 sqrtP,,,) = _slot0(deepRealKey());
-            uint160 sqrtTarget = TickMath.getSqrtRatioAtTick(targetTick);
-            require(sqrtTarget < sqrtP, "push target not below current tick");
-            uint256 ethIn = FullMath.mulDiv(
-                uint256(L), uint256(sqrtP - sqrtTarget), FullMath.mulDiv(uint256(sqrtP), uint256(sqrtTarget), 1 << 96)
-            );
-            // Cap at push inventory; recompute achievable depth if needed.
-            uint256 budget = _baseBalance(address(this));
-
-            if (ethIn > budget) {
-                uint256 sqrtDrop = FullMath.mulDiv(budget, 1 << 96, uint256(L));
-                sqrtTarget = uint160(uint256(sqrtP) - sqrtDrop);
-                ethIn = budget;
-            }
-            assertTrue(ethIn > 0, "nonzero push size");
-
-            pm.unlock(abi.encode(true, ethIn, sqrtTarget));
-
-            int24 tickAfter = _slot0Tick(deepRealKey());
-            console2.log("scenario B adverse ticks moved:", uint256(int256(tickBefore - tickAfter)));
-            assertLt(tickAfter, tickBefore - 10, "REAL adverse move: ETH cheaper");
-            assertLt(tickAfter, tl, "band out-of-range (pure collateral side)");
-        }
-
-// --- Oracle crash + liquidation on the worsened venue ---
-        uint256 solverQuoteBefore = RealIERC20(quote).balanceOf(solver);
-        uint256 traderQuoteBefore = RealIERC20(quote).balanceOf(trader);
-        uint256 keeperQuoteBefore = RealIERC20(quote).balanceOf(keeper);
-        uint256 insuranceBefore = hook.insuranceFund(Currency.wrap(quote));
-        uint256 hookWethBefore = _baseBalance(address(hook));
-        uint256 hookUsdcBefore = RealIERC20(quote).balanceOf(address(hook));
-
-        uint256 liveHuman = _humanPriceBaseInQuote18();
-        priceFeed.setPrice(base, liveHuman / 2);
-        assertTrue(hook.isLiquidatable(_posMemory(), hookLocalKey), "underwater after crash");
-
-        uint256 crashedHuman = liveHuman / 2;
-        uint256 minOut = (_expectedQuoteOut(collateral, crashedHuman) * 98) / 100;
-        uint256 liveExpectedOut = _expectedQuoteOut(collateral, liveHuman);
-
-        vm.prank(keeper);
-        router.liquidate(address(hook), hookLocalKey, trader, minOut);
-
-_assertLiquidatedCleanly(
-            borrowed,
-            tl,
-            tu,
-            solverQuoteBefore,
-            traderQuoteBefore,
-            keeperQuoteBefore,
-            insuranceBefore,
-            hookWethBefore,
-            hookUsdcBefore,
-            minOut,
-            liveExpectedOut,
-            collateral / 100
-        );
-    }
 
 /// @dev Pushes the REAL price UP (buys BASE with QUOTE) until at least
     ///      `minConsumedBps` of the position band [tl, tu] has been swept from
@@ -651,84 +501,6 @@ _assertLiquidatedCleanly(
     ///         part of the collateral band in-range; permissionless rebalance
     ///         must stay inert below the trigger, then re-center above it, and
     ///         the resulting state must still liquidate cleanly end-to-end.
-    function test_Fork_Rebalance_RecentersPartiallyConsumedBand() public {
-        if (!rpcAvailable) { vm.skip(true); return; }
-
-        // Cheap trigger: 3% of band width keeps the real-price push affordable.
-        EswapMarginHookLogic(payable(address(hook))).setBandConsumptionTriggerBps(300);
-
-        // Inventory for the real-price pushes (buying BASE with QUOTE drives tick UP).
-        deal(quote, address(this), 26_000_000 * 10 ** _tokenDecimals(quote));
-
-        uint256 margin = 50 * 10 ** _tokenDecimals(quote);
-        (, uint256 borrowed, int24 tl, int24 tu,) = _openLong(margin);
-        (,,,,, uint128 liq0) = _positionFields();
-
-        // --- STAGE 1: sub-trigger penetration must remain a no-op ---
-        int24 tickAtOpen = _slot0Tick(deepRealKey());
-        assertLt(tickAtOpen, tl, "band starts above price");
-        _pushToConsumption(tl, tu, 50, 250, 200_000 * 10 ** _tokenDecimals(quote));
-        int24 tickMid = _slot0Tick(deepRealKey());
-        assertGt(tickMid, tickAtOpen, "price moved favorably");
-        assertTrue(_inBandConsumedPct(tl, tu, tickMid) < 300, "stage 1 stays sub-trigger");
-        vm.prank(keeper);
-        router.rebalance(address(hook), hookLocalKey, trader);
-        (,,,,,, int24 loA, int24 upA, uint128 lqA) = hook.positions(hookLocalKey.toId(), trader);
-        assertEq(loA, tl, "sub-trigger rebalance leaves ticks");
-        assertEq(upA, tu, "sub-trigger rebalance leaves ticks");
-        assertEq(lqA, liq0, "sub-trigger rebalance leaves LP stake");
-
-        // --- STAGE 2: cross the trigger -> re-center above the new price ---
-        _pushToConsumption(tl, tu, 400, 10000, 25_000_000 * 10 ** _tokenDecimals(quote));
-        int24 tickDeep = _slot0Tick(deepRealKey());
-        assertTrue(_inBandConsumedPct(tl, tu, tickDeep) >= 400, "stage 2 crosses trigger");
-
-        vm.prank(keeper);
-        router.rebalance(address(hook), hookLocalKey, trader);
-
-        (address owner2, uint256 coll2, uint256 borr2,,,, int24 lo2, int24 up2, uint128 lq2) =
-            hook.positions(hookLocalKey.toId(), trader);
-        assertEq(owner2, trader, "position survives rebalance");
-        assertEq(borr2, borrowed, "rebalance never deleverages");
-        assertGt(lq2, 0, "band re-deployed with liquidity");
-        assertGe(lo2, tickDeep, "new band sits at/above the moved price");
-        assertGt(up2 - tickDeep, 0, "price below new band ceiling");
-        assertGt(up2 - lo2, 0, "non-degenerate width");
-        assertEq(_liveBandLiquidity(tl, tu), 0, "old band burned from live pool");
-
-// --- END-TO-END: crash oracle, liquidation must unwind cleanly ---
-        uint256 solverQuoteBefore = RealIERC20(quote).balanceOf(solver);
-        uint256 traderQuoteBefore = RealIERC20(quote).balanceOf(trader);
-        uint256 keeperQuoteBefore = RealIERC20(quote).balanceOf(keeper);
-        uint256 insuranceBefore = hook.insuranceFund(Currency.wrap(quote));
-        uint256 hookWethBefore = _baseBalance(address(hook));
-        uint256 hookUsdcBefore = RealIERC20(quote).balanceOf(address(hook));
-
-        uint256 liveHuman = _humanPriceBaseInQuote18();
-        priceFeed.setPrice(base, liveHuman / 2);
-        assertTrue(hook.isLiquidatable(_posMemory(), hookLocalKey), "underwater after crash");
-
-        uint256 minOut = (_expectedQuoteOut(coll2, liveHuman / 2) * 98) / 100;
-        uint256 liveExpectedOut = _expectedQuoteOut(coll2, liveHuman);
-
-        vm.prank(keeper);
-        router.liquidate(address(hook), hookLocalKey, trader, minOut);
-
-_assertLiquidatedCleanly(
-            borr2,
-            lo2,
-            up2,
-            solverQuoteBefore,
-            traderQuoteBefore,
-            keeperQuoteBefore,
-            insuranceBefore,
-            hookWethBefore,
-            hookUsdcBefore,
-            minOut,
-            liveExpectedOut,
-            coll2 / 100
-        );
-    }
 
 /// @dev In-band consumption measured from the collateral (token0/ETH, lower)
     ///      side: 0 while price stays below the band (untouched), 10000 once
@@ -744,8 +516,9 @@ _assertLiquidatedCleanly(
     /// @dev Rebuilds a Position view struct from the public mapping getter.
     function _posMemory() internal view returns (EswapMarginHook.Position memory p) {
         (address owner, uint256 coll, uint256 borr, uint8 lev, bool isLong,, int24 tl, int24 tu, uint128 lq) =
-            hook.positions(hookLocalKey.toId(), trader);
+            V5LegacyCompat.positions(address(hook), hookLocalKey.toId(), trader);
         p = EswapMarginHook.Position({
+            poolId: hookLocalKey.toId(),
             trader: owner,
             collateralAmount: coll,
             borrowedAmount: borr,
@@ -813,5 +586,250 @@ _assertLiquidatedCleanly(
             RealIERC20(token).transfer(address(pm), amt);
             pm.settle();
         }
+    }
+}
+
+
+/// @dev Split from the base contract so each deployed test keeps a small
+///      enough Yul object for the via-ir optimizer (the monolithic contract
+///      tripped "Variable value is 1 too deep in the stack").
+contract EswapMainnetV4LiquidationForkTest is EswapMainnetV4LiquidationForkBase {
+    using PoolIdLibrary for PoolKey;
+    using BalanceDeltaLibrary for BalanceDelta;
+    function test_Fork_Liquidation_OracleCrash_UnwindsBand() public {
+        if (!rpcAvailable) { vm.skip(true); return; }
+
+        uint256 margin = 50 * 10 ** _tokenDecimals(quote);
+        (uint256 collateral, uint256 borrowed, int24 tl, int24 tu,) = _openLong(margin);
+
+        // Healthy at open.
+        EswapMarginHook.Position memory posView = _posMemory();
+        assertFalse(hook.isLiquidatable(posView, hookLocalKey), "healthy at open");
+
+uint256 solverQuoteBefore = RealIERC20(quote).balanceOf(solver);
+        uint256 traderQuoteBefore = RealIERC20(quote).balanceOf(trader);
+        uint256 keeperQuoteBefore = RealIERC20(quote).balanceOf(keeper);
+        uint256 insuranceBefore = hook.insuranceFund(Currency.wrap(quote));
+        uint256 hookWethBefore = _baseBalance(address(hook));
+        uint256 hookUsdcBefore = RealIERC20(quote).balanceOf(address(hook));
+
+        // --- Crash the oracle 50% (real pool untouched) ---
+        uint256 liveHuman = _humanPriceBaseInQuote18();
+        uint256 crashedHuman = liveHuman / 2;
+        priceFeed.setPrice(base, crashedHuman);
+        assertTrue(hook.isLiquidatable(posView, hookLocalKey), "underwater after 50% crash");
+
+        // Keeper-style minAmountOut from the CRASHED oracle, 2% slack.
+        uint256 minOut = (_expectedQuoteOut(collateral, crashedHuman) * 98) / 100;
+        uint256 liveExpectedOut = _expectedQuoteOut(collateral, liveHuman);
+
+        // --- MEV guard: an inflated minAmountOut must revert AND leave the
+        //     position fully intact (retryable by an honest keeper). The exact
+        //     received figure floats with the live block, so only the revert
+        //     itself is pinned here; SlippageExceeded semantics are covered by
+        //     the mock-based unit suites. ---
+        vm.prank(keeper);
+        vm.expectRevert();
+        V5LegacyCompat.routerLiquidate(address(router), address(hook), hookLocalKey, trader, type(uint256).max);
+
+        (address owner,,,,, uint128 lqAfterFail) = _positionFields();
+        assertEq(owner, trader, "failed attempt must not damage the position");
+        assertGt(lqAfterFail, 0, "band intact after failed attempt");
+        assertGt(_liveBandLiquidity(tl, tu), 0, "live LP intact after failed attempt");
+        assertEq(RealIERC20(quote).balanceOf(solver), solverQuoteBefore, "solver untouched by failed attempt");
+
+        // --- Honest permissionless liquidation ---
+        vm.prank(keeper);
+        V5LegacyCompat.routerLiquidate(address(router), address(hook), hookLocalKey, trader, minOut);
+
+_assertLiquidatedCleanly(
+            borrowed,
+            tl,
+            tu,
+            solverQuoteBefore,
+            traderQuoteBefore,
+            keeperQuoteBefore,
+            insuranceBefore,
+            hookWethBefore,
+            hookUsdcBefore,
+            minOut,
+            liveExpectedOut,
+            collateral / 100
+        );
+
+console2.log(
+            "scenario A received(trader+solver+keeper):",
+            RealIERC20(quote).balanceOf(trader) - traderQuoteBefore
+                + (RealIERC20(quote).balanceOf(solver) - solverQuoteBefore)
+                + (RealIERC20(quote).balanceOf(keeper) - keeperQuoteBefore)
+                + (hook.insuranceFund(Currency.wrap(quote)) - insuranceBefore)
+        );
+    }
+
+    function test_Fork_Liquidation_RealAdverseMove_UnwindsBand() public {
+        if (!rpcAvailable) { vm.skip(true); return; }
+
+        uint256 margin = 50 * 10 ** _tokenDecimals(quote);
+        (uint256 collateral, uint256 borrowed, int24 tl, int24 tu,) = _openLong(margin);
+
+int24 tickBefore = _slot0Tick(deepRealKey());
+        // Canonical ETH/USDC venue (token0 = native ETH/base, token1 = USDC):
+        // tick = USDC per ETH, so RISING tick == ETH getting MORE expensive.
+        // An ADVERSE real move for the LONG is tick DOWN, executed by SELLING
+        // ETH into the live pool. Target cleanly BELOW the band floor so the
+        // band sits out-of-range holding pure ETH when the liquidation unwinds
+        // it (any in-range sweep converts band ETH -> USDC; the hook's residual
+        // claim buffer absorbs small sweeps, but we keep the state unambiguous).
+        int24 baseTick = tickBefore < tl ? tickBefore : tl;
+        int24 targetTick = baseTick - 40;
+
+        {
+            uint128 L = StateLibrary.getLiquidity(pm, _deepId());
+            (uint160 sqrtP,,,) = _slot0(deepRealKey());
+            uint160 sqrtTarget = TickMath.getSqrtRatioAtTick(targetTick);
+            require(sqrtTarget < sqrtP, "push target not below current tick");
+            uint256 ethIn = FullMath.mulDiv(
+                uint256(L), uint256(sqrtP - sqrtTarget), FullMath.mulDiv(uint256(sqrtP), uint256(sqrtTarget), 1 << 96)
+            );
+            // Cap at push inventory; recompute achievable depth if needed.
+            uint256 budget = _baseBalance(address(this));
+
+            if (ethIn > budget) {
+                uint256 sqrtDrop = FullMath.mulDiv(budget, 1 << 96, uint256(L));
+                sqrtTarget = uint160(uint256(sqrtP) - sqrtDrop);
+                ethIn = budget;
+            }
+            assertTrue(ethIn > 0, "nonzero push size");
+
+            pm.unlock(abi.encode(true, ethIn, sqrtTarget));
+
+            int24 tickAfter = _slot0Tick(deepRealKey());
+            console2.log("scenario B adverse ticks moved:", uint256(int256(tickBefore - tickAfter)));
+            assertLt(tickAfter, tickBefore - 10, "REAL adverse move: ETH cheaper");
+            assertLt(tickAfter, tl, "band out-of-range (pure collateral side)");
+        }
+
+// --- Oracle crash + liquidation on the worsened venue ---
+        uint256 solverQuoteBefore = RealIERC20(quote).balanceOf(solver);
+        uint256 traderQuoteBefore = RealIERC20(quote).balanceOf(trader);
+        uint256 keeperQuoteBefore = RealIERC20(quote).balanceOf(keeper);
+        uint256 insuranceBefore = hook.insuranceFund(Currency.wrap(quote));
+        uint256 hookWethBefore = _baseBalance(address(hook));
+        uint256 hookUsdcBefore = RealIERC20(quote).balanceOf(address(hook));
+
+        uint256 liveHuman = _humanPriceBaseInQuote18();
+        priceFeed.setPrice(base, liveHuman / 2);
+        assertTrue(hook.isLiquidatable(_posMemory(), hookLocalKey), "underwater after crash");
+
+        uint256 crashedHuman = liveHuman / 2;
+        uint256 minOut = (_expectedQuoteOut(collateral, crashedHuman) * 98) / 100;
+        uint256 liveExpectedOut = _expectedQuoteOut(collateral, liveHuman);
+
+        vm.prank(keeper);
+        V5LegacyCompat.routerLiquidate(address(router), address(hook), hookLocalKey, trader, minOut);
+
+_assertLiquidatedCleanly(
+            borrowed,
+            tl,
+            tu,
+            solverQuoteBefore,
+            traderQuoteBefore,
+            keeperQuoteBefore,
+            insuranceBefore,
+            hookWethBefore,
+            hookUsdcBefore,
+            minOut,
+            liveExpectedOut,
+            collateral / 100
+        );
+    }
+}
+
+contract EswapMainnetV4LiquidationForkRebalanceTest is EswapMainnetV4LiquidationForkBase {
+    using PoolIdLibrary for PoolKey;
+    using BalanceDeltaLibrary for BalanceDelta;
+    function test_Fork_DeepPool_IsLiquid() public {
+        if (!rpcAvailable) { vm.skip(true); return; }
+        uint128 liq = StateLibrary.getLiquidity(pm, _deepId());
+        assertGt(liq, 1e15, "live third-party liquidity floor");
+    }
+
+    function test_Fork_Rebalance_RecentersPartiallyConsumedBand() public {
+        if (!rpcAvailable) { vm.skip(true); return; }
+
+        // Cheap trigger: 3% of band width keeps the real-price push affordable.
+        EswapMarginHookLogic(payable(address(hook))).setBandConsumptionTriggerBps(300);
+
+        // Inventory for the real-price pushes (buying BASE with QUOTE drives tick UP).
+        deal(quote, address(this), 26_000_000 * 10 ** _tokenDecimals(quote));
+
+        uint256 margin = 50 * 10 ** _tokenDecimals(quote);
+        (, uint256 borrowed, int24 tl, int24 tu,) = _openLong(margin);
+        (,,,,, uint128 liq0) = _positionFields();
+
+        // --- STAGE 1: sub-trigger penetration must remain a no-op ---
+        int24 tickAtOpen = _slot0Tick(deepRealKey());
+        assertLt(tickAtOpen, tl, "band starts above price");
+        _pushToConsumption(tl, tu, 50, 250, 200_000 * 10 ** _tokenDecimals(quote));
+        int24 tickMid = _slot0Tick(deepRealKey());
+        assertGt(tickMid, tickAtOpen, "price moved favorably");
+        assertTrue(_inBandConsumedPct(tl, tu, tickMid) < 300, "stage 1 stays sub-trigger");
+        vm.prank(keeper);
+        V5LegacyCompat.routerRebalance(address(router), address(hook), hookLocalKey, trader);
+        (,,,,,, int24 loA, int24 upA, uint128 lqA) = V5LegacyCompat.positions(address(hook), hookLocalKey.toId(), trader);
+        assertEq(loA, tl, "sub-trigger rebalance leaves ticks");
+        assertEq(upA, tu, "sub-trigger rebalance leaves ticks");
+        assertEq(lqA, liq0, "sub-trigger rebalance leaves LP stake");
+
+        // --- STAGE 2: cross the trigger -> re-center above the new price ---
+        _pushToConsumption(tl, tu, 400, 10000, 25_000_000 * 10 ** _tokenDecimals(quote));
+        int24 tickDeep = _slot0Tick(deepRealKey());
+        assertTrue(_inBandConsumedPct(tl, tu, tickDeep) >= 400, "stage 2 crosses trigger");
+
+        vm.prank(keeper);
+        V5LegacyCompat.routerRebalance(address(router), address(hook), hookLocalKey, trader);
+
+        (address owner2, uint256 coll2, uint256 borr2,,,, int24 lo2, int24 up2, uint128 lq2) =
+            V5LegacyCompat.positions(address(hook), hookLocalKey.toId(), trader);
+        assertEq(owner2, trader, "position survives rebalance");
+        assertEq(borr2, borrowed, "rebalance never deleverages");
+        assertGt(lq2, 0, "band re-deployed with liquidity");
+        assertGe(lo2, tickDeep, "new band sits at/above the moved price");
+        assertGt(up2 - tickDeep, 0, "price below new band ceiling");
+        assertGt(up2 - lo2, 0, "non-degenerate width");
+        assertEq(_liveBandLiquidity(tl, tu), 0, "old band burned from live pool");
+
+// --- END-TO-END: crash oracle, liquidation must unwind cleanly ---
+        uint256 solverQuoteBefore = RealIERC20(quote).balanceOf(solver);
+        uint256 traderQuoteBefore = RealIERC20(quote).balanceOf(trader);
+        uint256 keeperQuoteBefore = RealIERC20(quote).balanceOf(keeper);
+        uint256 insuranceBefore = hook.insuranceFund(Currency.wrap(quote));
+        uint256 hookWethBefore = _baseBalance(address(hook));
+        uint256 hookUsdcBefore = RealIERC20(quote).balanceOf(address(hook));
+
+        uint256 liveHuman = _humanPriceBaseInQuote18();
+        priceFeed.setPrice(base, liveHuman / 2);
+        assertTrue(hook.isLiquidatable(_posMemory(), hookLocalKey), "underwater after crash");
+
+        uint256 minOut = (_expectedQuoteOut(coll2, liveHuman / 2) * 98) / 100;
+        uint256 liveExpectedOut = _expectedQuoteOut(coll2, liveHuman);
+
+        vm.prank(keeper);
+        V5LegacyCompat.routerLiquidate(address(router), address(hook), hookLocalKey, trader, minOut);
+
+_assertLiquidatedCleanly(
+            borr2,
+            lo2,
+            up2,
+            solverQuoteBefore,
+            traderQuoteBefore,
+            keeperQuoteBefore,
+            insuranceBefore,
+            hookWethBefore,
+            hookUsdcBefore,
+            minOut,
+            liveExpectedOut,
+            coll2 / 100
+        );
     }
 }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {Test} from "forge-std/Test.sol";
 import {EswapMarginHook} from "../EswapMarginHook.sol";
@@ -177,7 +178,7 @@ minAmountOut: 0
         uint160 limit = EswapMarginLib.sqrtPriceLimit(true);
         assertEq(limit, MIN_SQRT + 1, "valid full-range limit used");
         (address posTrader, uint256 collateral, uint256 borrowed,,,,,,) =
-            realHook.positions(hookLocalKey.toId(), trader);
+            V5LegacyCompat.positions(address(realHook), hookLocalKey.toId(), trader);
         assertEq(posTrader, trader, "position recorded on the real PM");
         assertEq(borrowed, BORROW);
         assertGt(collateral, 0);
@@ -205,7 +206,7 @@ minAmountOut: 0
         vm.prank(executor);
         router.swapFor(params, trader);
         (address posTrader, uint256 collateral, uint256 borrowed,,,,,,) =
-            realHook.positions(hookLocalKey.toId(), trader);
+            V5LegacyCompat.positions(address(realHook), hookLocalKey.toId(), trader);
         assertEq(posTrader, trader, "position owned by trader, not executor");
         assertEq(borrowed, BORROW);
         assertGt(collateral, 0);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test, ERC20Mock} from "./BaseV4Test.t.sol";
 import {EswapMarginHook} from "../EswapMarginHook.sol";
@@ -77,7 +78,7 @@ contract EswapPairRegistryAndFeesTest is BaseV4Test {
         );
 
         (address trader, uint256 collateral, uint256 borrow, uint8 leverage,,,,,) =
-            hook.positions(pairKey.toId(), address(this));
+            V5LegacyCompat.positions(address(hook), pairKey.toId(), address(this));
         assertEq(trader, address(this), "position opened on the new pair");
         assertGt(collateral, 0);
         assertEq(borrow, 1 ether);
@@ -132,7 +133,10 @@ contract EswapPairRegistryAndFeesTest is BaseV4Test {
         _openShort2x(address(0x1111));
 
         // boughtGross 1.92 ether × 0.10% = 0.00192 ether of protocol fees
-        assertEq(hook.protocolFees(key.currency1), (1.92 ether * 10) / 10000, "default 10 bps charged");
+        uint256 fee = (1.92 ether * 10) / 10000;
+        assertEq(hook.protocolFees(key.currency1), fee / 2, "default 10 bps charged (protocol half)");
+        uint256 pid = hook.latestPositionId(key.toId(), address(0x1111));
+        assertEq(hook.pendingSolverFee(pid), fee - fee / 2, "solver half pending");
     }
 
     function test_ProtocolFee_SpecificAddressGetsSpecificFee() public {
@@ -145,11 +149,10 @@ contract EswapPairRegistryAndFeesTest is BaseV4Test {
         _openShort2x(vip);
 
         // boughtGross 1.92 ether × 1% = 0.0192 ether of protocol fees
-        assertEq(
-            hook.protocolFees(key.currency1),
-            (1.92 ether * 100) / 10000,
-            "custom 100 bps charged for the specific address"
-        );
+        uint256 fee = (1.92 ether * 100) / 10000;
+        assertEq(hook.protocolFees(key.currency1), fee / 2, "custom 100 bps charged for the specific address (protocol half)");
+        uint256 pid = hook.latestPositionId(key.toId(), vip);
+        assertEq(hook.pendingSolverFee(pid), fee - fee / 2, "solver half pending");
     }
 
     function test_ProtocolFee_ResetToZeroFallsBackToDefault() public {

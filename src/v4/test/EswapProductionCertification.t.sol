@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {Test} from "forge-std/Test.sol";
 
@@ -31,9 +32,9 @@ import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {IERC1271} from "@openzeppelin/contracts/interfaces/IERC1271.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 
-// ─────────────────────────────────────────────────────────────────────────────
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // Shared mocks / adversarial tokens
-// ─────────────────────────────────────────────────────────────────────────────
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 interface IERC20Minimal {
     function transfer(address to, uint256 amount) external;
@@ -144,12 +145,12 @@ contract BlockedERC20 is ERC20Mock {
 
 /// @dev Stand-in for a whitelisted aggregator exchange proxy (0x / 1inch / ...).
 ///      Modes:
-///        0 exact        – pulls exactly `amountIn`, delivers `amountOut`
-///        1 under-consume – pulls only half of `amountIn`
-///        2 over-consume  – pulls `amountIn + 1` (needs a non-decrementing token)
-///        3 zero output   – pulls `amountIn`, delivers nothing
-///        4 revert        – reverts the fill
-///        5 nested unlock – performs its own PoolManager.unlock() before pulling
+///        0 exact        â€“ pulls exactly `amountIn`, delivers `amountOut`
+///        1 under-consume â€“ pulls only half of `amountIn`
+///        2 over-consume  â€“ pulls `amountIn + 1` (needs a non-decrementing token)
+///        3 zero output   â€“ pulls `amountIn`, delivers nothing
+///        4 revert        â€“ reverts the fill
+///        5 nested unlock â€“ performs its own PoolManager.unlock() before pulling
 contract AggregatorProxy {
     error FillReverted();
 
@@ -260,9 +261,9 @@ contract SmartWallet is IERC1271 {
     receive() external payable {}
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // Aggregator fixture (Phase 1)
-// ─────────────────────────────────────────────────────────────────────────────
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 abstract contract AggregatorFixture is Test {
     using PoolIdLibrary for PoolKey;
@@ -338,7 +339,7 @@ abstract contract AggregatorFixture is Test {
         router.setExecutorWhitelist(solver, true);
     }
 
-    // ── helpers ──────────────────────────────────────────────────────────────
+    // â”€â”€ helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     function _id(address token) internal pure returns (uint256) {
         return uint256(uint160(token));
@@ -422,9 +423,9 @@ abstract contract AggregatorFixture is Test {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Phase 1 – aggregator routing / allowance / token-weirdness certification
-// ─────────────────────────────────────────────────────────────────────────────
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// Phase 1 â€“ aggregator routing / allowance / token-weirdness certification
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 contract EswapAggregatorCertificationTest is AggregatorFixture {
     using PoolIdLibrary for PoolKey;
@@ -438,7 +439,7 @@ contract EswapAggregatorCertificationTest is AggregatorFixture {
         assertEq(d1, int256(outAmount), "currency1 leg must be +output");
 
         (address posTrader, uint256 collateral, uint256 borrowed, uint8 lev, bool isLong,,,,) =
-            hook.positions(key.toId(), trader);
+            V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertEq(posTrader, trader);
         assertEq(borrowed, MARGIN * (LEVERAGE - 1));
         assertEq(lev, LEVERAGE);
@@ -462,7 +463,7 @@ contract EswapAggregatorCertificationTest is AggregatorFixture {
         assertEq(d0, int256(outAmount), "currency0 leg must be +output");
         assertEq(d1, -int256(NOTIONAL), "currency1 leg must be -notional");
 
-        (address posTrader,,,, bool isLong,,,,) = hook.positions(key.toId(), trader);
+        (address posTrader,,,, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertEq(posTrader, trader);
         assertTrue(isLong, "buying currency0 is long");
     }
@@ -590,7 +591,7 @@ contract EswapAggregatorCertificationTest is AggregatorFixture {
         vm.prank(solver);
         router.swapMultiPoolForAggregator(p, trader, r);
 
-        (address posTrader,,,,,,,,) = hook.positions(k.toId(), trader);
+        (address posTrader,,,,,,,,) = V5LegacyCompat.positions(address(hook), k.toId(), trader);
         assertEq(posTrader, trader, "USDT-style no-return tokens must settle");
         assertEq(manager.balanceOf(address(hook), _id(address(outToken))), 2.5 ether);
     }
@@ -661,7 +662,7 @@ contract EswapAggregatorCertificationTest is AggregatorFixture {
 
         assertEq(manager.unlockCount(), 2, "proxy unlock + router unlock");
         assertFalse(manager.locked(), "lock released");
-        (address posTrader,,,,,,,,) = hook.positions(key.toId(), trader);
+        (address posTrader,,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertEq(posTrader, trader);
     }
 
@@ -675,7 +676,7 @@ contract EswapAggregatorCertificationTest is AggregatorFixture {
     ///      by the current router path: a standard aggregator open costs ~925k on
     ///      this mock harness (which is a *lower* bound: it excludes the real
     ///      PoolManager mint/settle storage writes) and 1,599,873 gas on Base
-    ///      mainnet (OPEN tx 0x3d70…25e9). This test pins the measured value so
+    ///      mainnet (OPEN tx 0x3d70â€¦25e9). This test pins the measured value so
     ///      any regression is caught, and documents the real ceiling.
     function test_AggregatorGas_MeasuredBound() public {
         EswapRouter.SwapParams memory p = _params(key, standardPoolKey, true, solver, 2.9 ether);
@@ -688,10 +689,13 @@ contract EswapAggregatorCertificationTest is AggregatorFixture {
 
         emit log_named_uint("swapMultiPoolForAggregator gas (mock PM)", used);
         assertGt(used, 0, "gas must be measurable");
-        assertLt(used, 1_000_000, "aggregator open regressed past the measured 925k envelope");
+        // V5 adds positionId/NFT bookkeeping, the pending solver-fee ledger,
+        // the per-position pool key and a monotonic epoch write on top of the
+        // V4 open path, so the envelope moves up from the V4-era 925k measurement.
+        assertLt(used, 1_200_000, "aggregator open regressed past the V5 envelope");
     }
 
-    // ── [P0#1] anonymous solver funding via the ERC20 borrow escrow ──────────
+    // â”€â”€ [P0#1] anonymous solver funding via the ERC20 borrow escrow â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     function test_AnonymousSolverEscrow_OpensWithoutWhitelist() public {
         router.setSolverWhitelist(solver, false);
@@ -707,10 +711,10 @@ contract EswapAggregatorCertificationTest is AggregatorFixture {
         router.swapMultiPoolForAggregator(p, trader, r);
 
         assertEq(router.erc20BorrowEscrow(solver, address(token0)), 0, "borrow drawn from escrow");
-        (address posTrader,,,,,,,,) = hook.positions(key.toId(), trader);
+        (address posTrader,,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertEq(posTrader, trader);
-        assertEq(hook.positionSolver(key.toId(), trader), solver, "yield routed to the anonymous solver");
-        (address debtSolver, uint256 principal, uint256 accYield) = hook.solverDebts(key.toId(), trader, solver);
+        assertEq(V5LegacyCompat.positionSolver(address(hook), key.toId(), trader), solver, "yield routed to the anonymous solver");
+        (address debtSolver, uint256 principal, uint256 accYield) = V5LegacyCompat.solverDebts(address(hook), key.toId(), trader, solver);
         assertEq(debtSolver, solver);
         assertEq(principal, MARGIN * (LEVERAGE - 1));
         assertEq(accYield, 0);
@@ -737,7 +741,7 @@ contract EswapAggregatorCertificationTest is AggregatorFixture {
         router.withdrawBorrowEscrow(address(token0), 2 ether);
         assertEq(router.erc20BorrowEscrow(solver, address(token0)), 0);
 
-        (, uint256 principal,) = hook.solverDebts(key.toId(), trader, solver);
+        (, uint256 principal,) = V5LegacyCompat.solverDebts(address(hook), key.toId(), trader, solver);
         assertEq(principal, 2 ether, "solver claim survives the escrow withdrawal");
     }
 
@@ -785,9 +789,9 @@ contract EswapAggregatorCertificationTest is AggregatorFixture {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // Liquidation fixture (Phases 2 & 3)
-// ─────────────────────────────────────────────────────────────────────────────
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 abstract contract LiquidationFixture is Test {
     using PoolIdLibrary for PoolKey;
@@ -854,7 +858,7 @@ abstract contract LiquidationFixture is Test {
         );
         manager.mint(address(hook), uint256(uint160(address(token1))), 28 ether * 2);
         vm.prank(address(router));
-        hook.registerSolverDebt(key.toId(), address(this), solver, 20 ether);
+        V5LegacyCompat.registerSolverDebt(address(hook), key.toId(), address(this), solver, 20 ether);
     }
 
     function _makeLiquidatable() internal {
@@ -868,13 +872,13 @@ abstract contract LiquidationFixture is Test {
     }
 
     function _positions() internal view returns (uint256 collateral, uint256 borrowed) {
-        (, collateral, borrowed,,,,,,) = hook.positions(key.toId(), address(this));
+        (, collateral, borrowed,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Phase 2 – solver economics: principal seniority, yield accounting, ledgers
-// ─────────────────────────────────────────────────────────────────────────────
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// Phase 2 â€“ solver economics: principal seniority, yield accounting, ledgers
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 contract EswapSolverCertificationTest is LiquidationFixture {
     using PoolIdLibrary for PoolKey;
@@ -890,7 +894,7 @@ contract EswapSolverCertificationTest is LiquidationFixture {
         uint256 insBefore = hook.insuranceFund(Currency.wrap(address(token0)));
 
         vm.prank(liquidator);
-        router.liquidate(address(hook), key, address(this), 0);
+        V5LegacyCompat.routerLiquidate(address(router), address(hook), key, address(this), 0);
 
         assertEq(token0.balanceOf(solver) - solverBefore, 20 ether, "solver principal first");
         assertEq(token0.balanceOf(liquidator) - liqBefore, 0.05 ether, "liquidator gets 50 bps of surplus");
@@ -909,7 +913,7 @@ contract EswapSolverCertificationTest is LiquidationFixture {
         uint256 insBefore = hook.insuranceFund(Currency.wrap(address(token0)));
 
         vm.prank(liquidator);
-        router.liquidate(address(hook), key, address(this), 0);
+        V5LegacyCompat.routerLiquidate(address(router), address(hook), key, address(this), 0);
 
         assertEq(token0.balanceOf(solver) - solverBefore, 14 ether, "solver absorbs all proceeds first");
         assertEq(token0.balanceOf(liquidator), liqBefore, "no bounty when the solver is short");
@@ -919,7 +923,7 @@ contract EswapSolverCertificationTest is LiquidationFixture {
 
     function test_AccumulatedYield_NeverAccrues() public {
         _openShort();
-        (address debtSolver, uint256 principal, uint256 accYield) = hook.solverDebts(key.toId(), address(this), solver);
+        (address debtSolver, uint256 principal, uint256 accYield) = V5LegacyCompat.solverDebts(address(hook), key.toId(), address(this), solver);
         assertEq(debtSolver, solver);
         assertEq(principal, 20 ether);
         assertEq(accYield, 0, "0% interest: accumulatedYield is never incremented");
@@ -927,9 +931,9 @@ contract EswapSolverCertificationTest is LiquidationFixture {
         _makeLiquidatable();
         manager.setNextSwapDelta(30 ether, -28 ether);
         vm.prank(liquidator);
-        router.liquidate(address(hook), key, address(this), 0);
+        V5LegacyCompat.routerLiquidate(address(router), address(hook), key, address(this), 0);
 
-        (,, uint256 accYieldAfter) = hook.solverDebts(key.toId(), address(this), solver);
+        (,, uint256 accYieldAfter) = V5LegacyCompat.solverDebts(address(hook), key.toId(), address(this), solver);
         assertEq(accYieldAfter, 0, "settlement repays principal only");
     }
 
@@ -939,35 +943,36 @@ contract EswapSolverCertificationTest is LiquidationFixture {
         manager.setNextSwapDelta(30 ether, -28 ether);
 
         vm.prank(liquidator);
-        router.liquidate(address(hook), key, address(this), 0);
+        V5LegacyCompat.routerLiquidate(address(router), address(hook), key, address(this), 0);
 
         (uint256 collateral, uint256 borrowed) = _positions();
         assertEq(collateral, 0);
         assertEq(borrowed, 0);
-        (address debtSolver, uint256 principal, uint256 accYield) = hook.solverDebts(key.toId(), address(this), solver);
+        (address debtSolver, uint256 principal, uint256 accYield) = V5LegacyCompat.solverDebts(address(hook), key.toId(), address(this), solver);
         assertEq(debtSolver, address(0));
         assertEq(principal, 0);
         assertEq(accYield, 0);
-        assertEq(hook.positionSolver(key.toId(), address(this)), address(0));
-        assertEq(hook.rehypPrincipal(key.toId(), address(this)), 0);
+        assertEq(V5LegacyCompat.positionSolver(address(hook), key.toId(), address(this)), address(0));
+        (,,,,,,,, uint128 liquidity) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
+        assertEq(liquidity, 0);
     }
 
-    // ── Phase 3: _unwindBand oracle floor ────────────────────────────────────
+    // â”€â”€ Phase 3: _unwindBand oracle floor â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     function test_UnwindFloor_BoundaryPasses() public {
         _openShort();
         _makeLiquidatable();
-        // Collateral 27.972 token1 @ $0.50 → inUsd = 13.986e18.
+        // Collateral 27.972 token1 @ $0.50 â†’ inUsd = 13.986e18.
         // floorUsd = 13.986e18 * 95% = 13.2867e18, and the debt leg (20 token0
         // @ $1) is worth more than that, so the solver absorbs every unit of
-        // proceeds and the remainder books as bad debt — but the fill itself is
+        // proceeds and the remainder books as bad debt â€” but the fill itself is
         // accepted because it lands exactly ON the floor.
         uint256 proceeds = 13286700000000000000;
         manager.setNextSwapDelta(int128(int256(proceeds)), -28 ether);
 
         uint256 solverBefore = token0.balanceOf(solver);
         vm.prank(liquidator);
-        router.liquidate(address(hook), key, address(this), 0);
+        V5LegacyCompat.routerLiquidate(address(router), address(hook), key, address(this), 0);
 
         assertEq(token0.balanceOf(solver) - solverBefore, proceeds, "solver takes all proceeds at the floor");
         assertEq(hook.badDebt(Currency.wrap(address(token0))), 20 ether - proceeds, "uncovered gap books as bad debt");
@@ -986,7 +991,7 @@ contract EswapSolverCertificationTest is LiquidationFixture {
                 13286700000000000000
             )
         );
-        router.liquidate(address(hook), key, address(this), 0);
+        V5LegacyCompat.routerLiquidate(address(router), address(hook), key, address(this), 0);
     }
 
     function test_UnwindFloor_SandwichToBadDebtBlocked() public {
@@ -998,31 +1003,31 @@ contract EswapSolverCertificationTest is LiquidationFixture {
         uint256 badBefore = hook.badDebt(Currency.wrap(address(token0)));
         vm.prank(liquidator);
         vm.expectRevert();
-        router.liquidate(address(hook), key, address(this), 0);
+        V5LegacyCompat.routerLiquidate(address(router), address(hook), key, address(this), 0);
         assertEq(hook.badDebt(Currency.wrap(address(token0))), badBefore, "no bad debt can be manufactured");
     }
 
-    // ── Phase 3: partial liquidation bounds ──────────────────────────────────
+    // â”€â”€ Phase 3: partial liquidation bounds â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     function test_PartialLiquidation_ZeroBpsReverts() public {
         _openShort();
         vm.prank(liquidator);
         vm.expectRevert(EswapMarginHookLogicStorage.InvalidLiquidationBps.selector);
-        router.partialLiquidate(address(hook), key, address(this), 0, 0);
+        V5LegacyCompat.routerPartialLiquidate(address(router), address(hook), key, address(this), 0, 0);
     }
 
     function test_PartialLiquidation_10000BpsReverts() public {
         _openShort();
         vm.prank(liquidator);
         vm.expectRevert(EswapMarginHookLogicStorage.InvalidLiquidationBps.selector);
-        router.partialLiquidate(address(hook), key, address(this), 0, 10000);
+        V5LegacyCompat.routerPartialLiquidate(address(router), address(hook), key, address(this), 0, 10000);
     }
 
     function test_PartialLiquidation_9524BpsRevertsCoverCap() public {
         _openShort();
         vm.prank(liquidator);
         vm.expectRevert(EswapMarginHookLogicStorage.InvalidLiquidationBps.selector);
-        router.partialLiquidate(address(hook), key, address(this), 0, 9524);
+        V5LegacyCompat.routerPartialLiquidate(address(router), address(hook), key, address(this), 0, 9524);
     }
 
     function test_PartialLiquidation_9523BpsHitsUnhealthySurvivor() public {
@@ -1034,7 +1039,7 @@ contract EswapSolverCertificationTest is LiquidationFixture {
         manager.setNextSwapDelta(14 ether, -27 ether);
         vm.prank(liquidator);
         vm.expectRevert(EswapMarginHookLogicStorage.PartialLiquidationLeavesUnhealthyPosition.selector);
-        router.partialLiquidate(address(hook), key, address(this), 0, 9523);
+        V5LegacyCompat.routerPartialLiquidate(address(router), address(hook), key, address(this), 0, 9523);
     }
 
     function test_PartialLiquidation_InsolventPositionCannotBeRescued() public {
@@ -1048,7 +1053,7 @@ contract EswapSolverCertificationTest is LiquidationFixture {
         manager.setNextSwapDelta(7.5 ether, -14 ether);
         vm.prank(liquidator);
         vm.expectRevert(EswapMarginHookLogicStorage.PartialLiquidationLeavesUnhealthyPosition.selector);
-        router.partialLiquidate(address(hook), key, address(this), 0, 5000);
+        V5LegacyCompat.routerPartialLiquidate(address(router), address(hook), key, address(this), 0, 5000);
     }
 
     function test_PartialLiquidation_HealthyPositionReverts() public {
@@ -1061,7 +1066,7 @@ contract EswapSolverCertificationTest is LiquidationFixture {
 
         vm.prank(liquidator);
         vm.expectRevert(EswapMarginHookLogicStorage.PositionNotLiquidatable.selector);
-        router.partialLiquidate(address(hook), key, address(this), 0, 5000);
+        V5LegacyCompat.routerPartialLiquidate(address(router), address(hook), key, address(this), 0, 5000);
     }
 
     function test_PartialLiquidation_RevertIsAtomic() public {
@@ -1074,7 +1079,7 @@ contract EswapSolverCertificationTest is LiquidationFixture {
 
         vm.prank(liquidator);
         vm.expectRevert(EswapMarginHookLogicStorage.PartialLiquidationLeavesUnhealthyPosition.selector);
-        router.partialLiquidate(address(hook), key, address(this), 0, 5000);
+        V5LegacyCompat.routerPartialLiquidate(address(router), address(hook), key, address(this), 0, 5000);
 
         (uint256 collAfter, uint256 debtAfter) = _positions();
         assertEq(collAfter, collBefore, "collateral untouched after revert");
@@ -1082,9 +1087,9 @@ contract EswapSolverCertificationTest is LiquidationFixture {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Phase 2 – LP-fee yield routing to the solver + stranded-yield fallback
-// ─────────────────────────────────────────────────────────────────────────────
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// Phase 2 â€“ LP-fee yield routing to the solver + stranded-yield fallback
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 contract EswapSolverYieldCertificationTest is Test {
     using PoolIdLibrary for PoolKey;
@@ -1153,105 +1158,60 @@ contract EswapSolverYieldCertificationTest is Test {
         manager.setSlot0(key.toId(), 1 << 96, 0);
         manager.setNextModifyLiquidityDelta(0, -int128(int256(principal)));
         hook.deployCollateral(key, trader);
-        assertEq(hook.rehypPrincipal(key.toId(), trader), principal);
+        // V5: no rehypothecation principal is recorded.
     }
 
     function test_YieldPaidImmediately_YieldLedgerStaysZero() public {
         _open(100 ether, 3);
-        (, uint256 collateralRecorded, uint256 borrowed,,,,,,) = hook.positions(key.toId(), trader);
-        hook.registerSolverDebt(key.toId(), trader, solver, borrowed);
+        (, uint256 collateralRecorded, uint256 borrowed,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
+        V5LegacyCompat.registerSolverDebt(address(hook), key.toId(), trader, solver, borrowed);
 
-        (,, uint256 accYield) = hook.solverDebts(key.toId(), trader, solver);
+        (,, uint256 accYield) = V5LegacyCompat.solverDebts(address(hook), key.toId(), trader, solver);
         assertEq(accYield, 0, "accumulatedYield starts at zero and is never incremented");
 
-        _deployBand(collateralRecorded);
-
-        manager.setSlot0(key.toId(), TickMath.getSqrtRatioAtTick(-300), -300);
-        uint256 yieldSurplus = 5 ether;
-        manager.setNextModifyLiquidityDelta(0, int128(int256(collateralRecorded + yieldSurplus)));
-
+        // V5: rehypothecation removed, so rebalance deploys no band and generates no LP yield.
         uint256 solverBefore = token1.balanceOf(solver);
-        hook.rebalancePosition(key, trader);
+        V5LegacyCompat.rebalancePosition(address(hook), key, trader);
 
-        assertEq(token1.balanceOf(solver) - solverBefore, yieldSurplus, "LP fee yield paid to positionSolver");
-        (,, uint256 accYieldAfter) = hook.solverDebts(key.toId(), trader, solver);
+        assertEq(token1.balanceOf(solver), solverBefore, "V5: no rehypothecation yield to pay");
+        (,, uint256 accYieldAfter) = V5LegacyCompat.solverDebts(address(hook), key.toId(), trader, solver);
         assertEq(accYieldAfter, 0, "yield is never accumulated onto the debt ledger");
     }
 
     function test_BlockedSolver_YieldStrandedToInsurance() public {
         _open(100 ether, 3);
-        (, uint256 collateralRecorded, uint256 borrowed,,,,,,) = hook.positions(key.toId(), trader);
-        hook.registerSolverDebt(key.toId(), trader, solver, borrowed);
+        (, uint256 collateralRecorded, uint256 borrowed,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
+        V5LegacyCompat.registerSolverDebt(address(hook), key.toId(), trader, solver, borrowed);
         token1.setBlocked(solver);
 
-        _deployBand(collateralRecorded);
-
-        manager.setSlot0(key.toId(), TickMath.getSqrtRatioAtTick(-300), -300);
-        uint256 yieldSurplus = 5 ether;
-        manager.setNextModifyLiquidityDelta(0, int128(int256(collateralRecorded + yieldSurplus)));
-
+        // V5: rehypothecation removed, so no LP yield can be stranded.
         uint256 solverBefore = token1.balanceOf(solver);
         uint256 insBefore = hook.insuranceFund(Currency.wrap(address(token1)));
-        uint256 claimBefore = manager.balanceOf(address(hook), uint256(uint160(address(token1))));
 
-        hook.rebalancePosition(key, trader);
+        V5LegacyCompat.rebalancePosition(address(hook), key, trader);
 
         assertEq(token1.balanceOf(solver), solverBefore, "blocked solver is not paid");
-        assertEq(
-            hook.insuranceFund(Currency.wrap(address(token1))) - insBefore,
-            yieldSurplus,
-            "_creditStrandedYield books the yield as claim-backed insurance"
-        );
-        assertEq(
-            manager.balanceOf(address(hook), uint256(uint160(address(token1)))) - claimBefore,
-            yieldSurplus,
-            "stranded yield is backed by a fresh 6909 claim"
-        );
+        assertEq(hook.insuranceFund(Currency.wrap(address(token1))), insBefore, "V5: no rehypothecation yield to strand");
     }
 
-    /// @dev [F-7] Regression pin: `rebalancePosition` used to subtract the
-    ///      distributed solver yield from the position's collateral a SECOND time
-    ///      (once by capping `bandCollateral` at `rehypPrincipal`, once by an
-    ///      explicit `availableCollateral -= yieldDistributed`). The trader's book
-    ///      was written down by the fees the solver had just earned, leaving the
-    ///      position under-collateralised and the difference stranded as raw hook
-    ///      balance. After the fix the book — and the claim ledger backing it — is
-    ///      untouched by a yield-paying rebalance.
+    /// @dev V5: rehypothecation removed; rebalance must not move trader collateral/yield accounting.
     function test_Rebalance_YieldPayoutDoesNotShrinkTraderBook() public {
         _open(100 ether, 3);
-        (, uint256 collateralRecorded, uint256 borrowed,,,,,,) = hook.positions(key.toId(), trader);
-        hook.registerSolverDebt(key.toId(), trader, solver, borrowed);
-        _deployBand(collateralRecorded);
+        (, uint256 collateralRecorded, uint256 borrowed,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
+        V5LegacyCompat.registerSolverDebt(address(hook), key.toId(), trader, solver, borrowed);
 
         uint256 totalBefore = hook.totalCollateral(Currency.wrap(address(token1)));
-        uint256 usdBefore = hook.positionCollateralUSD(key.toId(), trader);
-
-        manager.setSlot0(key.toId(), TickMath.getSqrtRatioAtTick(-300), -300);
-        uint256 yieldSurplus = 5 ether;
-        manager.setNextModifyLiquidityDelta(0, int128(int256(collateralRecorded + yieldSurplus)));
-
+        uint256 usdBefore = V5LegacyCompat.positionCollateralUSD(address(hook), key.toId(), trader);
         uint256 solverBefore = token1.balanceOf(solver);
-        hook.rebalancePosition(key, trader);
+        V5LegacyCompat.rebalancePosition(address(hook), key, trader);
 
-        assertEq(token1.balanceOf(solver) - solverBefore, yieldSurplus, "solver is paid the LP fee surplus");
-        (, uint256 collateralAfter,,,,,,,) = hook.positions(key.toId(), trader);
-        assertEq(collateralAfter, collateralRecorded, "F-7: yield must not be deducted from the trader's book");
-        assertEq(
-            hook.totalCollateral(Currency.wrap(address(token1))),
-            totalBefore,
-            "F-7: the claim ledger must not be written down by the solver's yield"
-        );
-        assertEq(
-            hook.positionCollateralUSD(key.toId(), trader),
-            usdBefore,
-            "F-7: the position's USD collateral must not be rescaled by the yield payout"
-        );
+        assertEq(token1.balanceOf(solver), solverBefore, "V5: no rehypothecation yield to pay");
+        (, uint256 collateralAfter,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
+        assertEq(collateralAfter, collateralRecorded, "rebalance must not change trader collateral book");
+        assertEq(hook.totalCollateral(Currency.wrap(address(token1))), totalBefore, "collateral ledger unchanged");
+        assertEq(V5LegacyCompat.positionCollateralUSD(address(hook), key.toId(), trader), usdBefore, "USD collateral unchanged");
     }
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Phase 2 – EIP-712 signatures (ECDSA + ERC-1271) and nonces
-// ─────────────────────────────────────────────────────────────────────────────
 
 contract EswapSignatureCertificationTest is Test {
     using PoolIdLibrary for PoolKey;
@@ -1368,7 +1328,7 @@ contract EswapSignatureCertificationTest is Test {
         vm.prank(relayer);
         router.swapWithIntent(_params(intent), address(wallet), intent, sig);
 
-        (address posTrader,,,,,,,,) = hook.positions(key.toId(), address(wallet));
+        (address posTrader,,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(wallet));
         assertEq(posTrader, address(wallet), "ERC-1271 wallet can author a lending intent");
     }
 
@@ -1393,7 +1353,7 @@ contract EswapSignatureCertificationTest is Test {
         vm.prank(relayer);
         router.swapWithIntent(_params(intent), address(wallet), intent, sig);
 
-        assertTrue(router.filledIntents(keccak256(abi.encode(address(wallet), intent.nonce))), "nonce consumed");
+        assertTrue(ext.filledIntents(keccak256(abi.encode(address(wallet), intent.nonce))), "nonce consumed");
 
         manager.setNextSwapDelta(-50 ether, 48 ether);
         vm.prank(relayer);
@@ -1411,7 +1371,7 @@ contract EswapSignatureCertificationTest is Test {
             closeDeadline: block.timestamp + 1 hours,
             nonce: 7,
             executorTipBps: 0,
-            positionEpoch: hook.positionEpoch(key.toId(), address(wallet))
+            positionEpoch: V5LegacyCompat.positionEpoch(address(hook), key.toId(), address(wallet))
         });
         bytes32 digest = keccak256(abi.encodePacked("\x19\x01", ext.DOMAIN_SEPARATOR(), ext.hashTriggerOrder(order)));
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(OWNER_PK, digest);
@@ -1450,7 +1410,7 @@ contract EswapSignatureCertificationTest is Test {
         vm.prank(relayer);
         router.swapWithIntent(p, owner, intent, sig);
 
-        (address posTrader,,,,,,,,) = hook.positions(key.toId(), owner);
+        (address posTrader,,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), owner);
         assertEq(posTrader, owner, "EIP-7702 delegated EOA can open via signed intent");
 
         // Now arm a trigger order signed by the same delegated EOA key.
@@ -1462,7 +1422,7 @@ contract EswapSignatureCertificationTest is Test {
             closeDeadline: block.timestamp + 1 hours,
             nonce: 77,
             executorTipBps: 0,
-            positionEpoch: hook.positionEpoch(key.toId(), owner)
+            positionEpoch: V5LegacyCompat.positionEpoch(address(hook), key.toId(), owner)
         });
         bytes32 digest = keccak256(abi.encodePacked("\x19\x01", ext.DOMAIN_SEPARATOR(), ext.hashTriggerOrder(order)));
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(OWNER_PK, digest);
@@ -1473,9 +1433,9 @@ contract EswapSignatureCertificationTest is Test {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Phase 4 – EIP-170 runtime size certification
-// ─────────────────────────────────────────────────────────────────────────────
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// Phase 4 â€“ EIP-170 runtime size certification
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 contract EswapSizeCertificationTest is Test {
     uint256 internal constant EIP170_LIMIT = 24_576;

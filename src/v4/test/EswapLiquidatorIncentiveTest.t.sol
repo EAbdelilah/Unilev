@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test, PriceFeedMock, ERC20Mock} from "./BaseV4Test.t.sol";
 import {PoolManagerCallbackMock} from "./mocks/PoolManagerMock.sol";
@@ -71,7 +72,7 @@ contract EswapLiquidatorIncentiveTest is BaseV4Test {
         // [P2#8] Mirror the production flow: the solver physically settled the
         // borrowed 20 ether leg, so register its repayment claim.
         vm.prank(address(router));
-        hook.registerSolverDebt(key.toId(), address(this), solver, 20 ether);
+        V5LegacyCompat.registerSolverDebt(address(hook), key.toId(), address(this), solver, 20 ether);
     }
 
     function _makeLiquidatable() internal {
@@ -95,7 +96,7 @@ contract EswapLiquidatorIncentiveTest is BaseV4Test {
         uint256 traderBefore = token0.balanceOf(address(this));
 
         vm.prank(liquidator);
-        router.liquidate(address(hook), key, address(this), 0);
+        V5LegacyCompat.routerLiquidate(address(router), address(hook), key, address(this), 0);
 
         (address posTrader,,, uint8 lev,) = _readPosition();
         assertEq(posTrader, address(0), "position should be closed");
@@ -126,7 +127,7 @@ contract EswapLiquidatorIncentiveTest is BaseV4Test {
         uint256 traderBefore = token0.balanceOf(address(this));
 
         vm.prank(liquidator);
-        router.liquidate(address(hook), key, address(this), 0);
+        V5LegacyCompat.routerLiquidate(address(router), address(hook), key, address(this), 0);
 
         // Surplus = 30 - 20 = 10 ether. Liquidator gets 0.2 DIRECTLY, the
         // insurance fund still receives the 3% reward (0.3), solver repaid 20,
@@ -160,7 +161,7 @@ contract EswapLiquidatorIncentiveTest is BaseV4Test {
         // liquidation.
         vm.prank(liquidator);
         vm.expectRevert(EswapMarginHook.PartialLiquidationLeavesUnhealthyPosition.selector);
-        router.partialLiquidate(address(hook), key, address(this), 0, 5000);
+        V5LegacyCompat.routerPartialLiquidate(address(router), address(hook), key, address(this), 0, 5000);
 
         // Atomic revert: nothing moved, position untouched.
         assertEq(token0.balanceOf(liquidator) - liquidatorBefore, 0, "no incentive leaked on the reverted partial");
@@ -189,7 +190,7 @@ contract EswapLiquidatorIncentiveTest is BaseV4Test {
 
     function _readPosition() internal returns (address, uint256, uint256, uint8, bool) {
         (address trader, uint256 collateral, uint256 borrowed, uint8 lev, bool isLong,,,,) =
-            hook.positions(key.toId(), address(this));
+            V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         return (trader, collateral, borrowed, lev, isLong);
     }
 }

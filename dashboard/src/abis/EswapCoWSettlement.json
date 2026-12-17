@@ -813,6 +813,25 @@
     },
     {
       "type": "event",
+      "name": "OrderFillFailed",
+      "inputs": [
+        {
+          "name": "index",
+          "type": "uint256",
+          "indexed": true,
+          "internalType": "uint256"
+        },
+        {
+          "name": "reason",
+          "type": "bytes4",
+          "indexed": true,
+          "internalType": "bytes4"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
       "name": "OrderFilled",
       "inputs": [
         {

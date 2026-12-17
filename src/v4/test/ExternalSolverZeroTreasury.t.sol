@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {Test, console2} from "forge-std/Test.sol";
 import {EswapMarginHook} from "../EswapMarginHook.sol";
 import {EswapMarginHookLogic} from "../EswapMarginHookLogic.sol";
 import {EswapRouter} from "../EswapRouter.sol";
+import {EswapRouterExt} from "../EswapRouterExt.sol";
 import {EswapCoWSettlement} from "../EswapCoWSettlement.sol";
 import {CowOrder} from "../cow/CowOrder.sol";
 import {CowSigning} from "../cow/CowSigning.sol";
@@ -129,7 +131,11 @@ contract ExternalSolverZeroTreasuryTest is Test, IUnlockCallback {
 
         router = new EswapRouter(IPoolManager(BASE_PM));
         router.setTrustedHook(address(hook));
+        EswapRouterExt ext = new EswapRouterExt(IPoolManager(BASE_PM), address(router));
+        router.setRouterExt(address(ext));
         settlement = new EswapCoWSettlement(router, GPV2_SETTLEMENT);
+        // CoW settlement must be whitelisted to route trader != marginFunder fills.
+        router.setSettlementWhitelist(address(settlement), true);
 
         hook.setRouterAndMinCollateralUsd(address(router), 0);
         hook.setConfig(
@@ -212,8 +218,8 @@ contract ExternalSolverZeroTreasuryTest is Test, IUnlockCallback {
         PoolId poolId = hookKey.toId();
 
         // (5) The position opens, and the external solver is recorded as positionSolver.
-        assertEq(hook.positionSolver(poolId, trader), solver, "positionSolver == external solver");
-        (, uint256 collateral, uint256 borrowed, uint8 lev, bool isLong,,,,) = hook.positions(poolId, trader);
+        assertEq(V5LegacyCompat.positionSolver(address(hook), poolId, trader), solver, "positionSolver == external solver");
+        (, uint256 collateral, uint256 borrowed, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), poolId, trader);
         assertGt(collateral, 0, "position opened");
         assertEq(borrowed, BORROW, "borrow leg == 4x margin");
         assertEq(lev, LEVERAGE, "leverage recorded");
@@ -229,25 +235,25 @@ contract ExternalSolverZeroTreasuryTest is Test, IUnlockCallback {
         RealIERC20(BASE_USDC).approve(address(settlement), MARGIN);
         _fill(trader2Key);
         vm.prank(trader2);
-        router.closePosition(address(hook), hookKey, trader2, solver, 0);
+        V5LegacyCompat.routerClosePosition(address(router), address(hook), hookKey, trader2, solver, 0);
 
         uint256 solverWethBefore = RealIERC20(BASE_WETH).balanceOf(solver);
         uint256 solverUsdcBefore = RealIERC20(BASE_USDC).balanceOf(solver);
 
         // (7) The external solver recovers 100% of its principal on close.
         vm.prank(trader);
-        router.closePosition(address(hook), hookKey, trader, solver, 0);
+        V5LegacyCompat.routerClosePosition(address(router), address(hook), hookKey, trader, solver, 0);
 
-        (address cleared,,,,,,,,) = hook.positions(poolId, trader);
+        (address cleared,,,,,,,,) = V5LegacyCompat.positions(address(hook), poolId, trader);
         assertEq(cleared, address(0), "position closed");
 
         uint256 principalBack = RealIERC20(BASE_USDC).balanceOf(solver) - solverUsdcBefore;
         assertEq(principalBack, BORROW, "solver recovers exact $4,000 principal");
 
-        // (6) LP fee yield accrued to the solver as rehypothecation yield, in WETH.
+        // (6) V5: rehypothecation removed - no LP fee yield accrues to the solver.
         uint256 yieldWeth = RealIERC20(BASE_WETH).balanceOf(solver) - solverWethBefore;
         console2.log("solver LP-fee yield (WETH wei, trader-1 close):", yieldWeth);
-        assertGt(yieldWeth, 0, "swap fees were collected by the external solver");
+        assertEq(yieldWeth, 0, "V5: no rehypothecation fee yield");
 
         // (8) The protocol collects its fee, having spent $0 of its own capital.
         uint256 feeWeth = hook.protocolFees(Currency.wrap(BASE_WETH));
@@ -305,8 +311,8 @@ contract ExternalSolverZeroTreasuryTest is Test, IUnlockCallback {
 
         // Borrow drawn from the solver's wallet via transferFrom(solver).
         assertEq(solverBefore - RealIERC20(BASE_USDC).balanceOf(solver), BORROW, "borrow pulled from solver wallet");
-        assertEq(hook.positionSolver(poolId, trader), solver, "positionSolver == solver");
-        (, uint256 collateral, uint256 borrowed, uint8 lev, bool isLong,,,,) = hook.positions(poolId, trader);
+        assertEq(V5LegacyCompat.positionSolver(address(hook), poolId, trader), solver, "positionSolver == solver");
+        (, uint256 collateral, uint256 borrowed, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), poolId, trader);
         assertGt(collateral, 0, "position opened");
         assertEq(borrowed, BORROW, "borrow == 4x margin");
         assertEq(lev, LEVERAGE, "leverage recorded");
@@ -329,12 +335,12 @@ contract ExternalSolverZeroTreasuryTest is Test, IUnlockCallback {
         RealIERC20(BASE_USDC).approve(address(router), MARGIN);
         _openWithIntent(intentTraderKey, intentTrader, 2);
         vm.prank(intentTrader);
-        router.closePosition(address(hook), hookKey, intentTrader, solver, 0);
+        V5LegacyCompat.routerClosePosition(address(router), address(hook), hookKey, intentTrader, solver, 0);
 
         uint256 solverUsdcBeforeClose = RealIERC20(BASE_USDC).balanceOf(solver);
         uint256 solverWethBeforeClose = RealIERC20(BASE_WETH).balanceOf(solver);
         vm.prank(trader);
-        router.closePosition(address(hook), hookKey, trader, solver, 0);
+        V5LegacyCompat.routerClosePosition(address(router), address(hook), hookKey, trader, solver, 0);
 
         // Principal comes back exactly. Yield is realised in WETH.
         assertEq(
@@ -344,7 +350,7 @@ contract ExternalSolverZeroTreasuryTest is Test, IUnlockCallback {
         );
         uint256 yieldWeth = RealIERC20(BASE_WETH).balanceOf(solver) - solverWethBeforeClose;
         console2.log("swapWithIntent LP-fee yield (WETH wei):", yieldWeth);
-        assertGt(yieldWeth, 0, "fee yield returned to the solver");
+        assertEq(yieldWeth, 0, "V5: no rehypothecation fee yield");
         assertEq(RealIERC20(BASE_USDC).balanceOf(treasury), 0, "treasury still holds $0 USDC");
     }
 

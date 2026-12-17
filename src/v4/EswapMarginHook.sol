@@ -108,8 +108,6 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     uint256 private constant DEPLOY_TAG = uint256(keccak256("DEPLOY_COLLATERAL"));
     // [P1#6] Self-wrapped unlock tags for insurance LP staking. Must match the
     //      constants in EswapMarginHookLogic.
-    uint256 private constant INSURANCE_STAKE_TAG = uint256(keccak256("INSURANCE_STAKE"));
-    uint256 private constant INSURANCE_UNSTAKE_TAG = uint256(keccak256("INSURANCE_UNSTAKE"));
 
     event BaseCurrencySet(PoolId indexed poolId, Currency currency);
     event TradingPairRegistered(PoolId indexed poolId, Currency base, PoolKey standardKey);
@@ -117,25 +115,13 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     event MultiPoolMarginOpened(
         PoolId indexed poolId, address indexed trader, uint8 leverage, uint256 marginAmount, uint256 boughtAmount
     );
-    event InsuranceStaked(
-        PoolId indexed poolId,
-        Currency currency0,
-        uint256 funded0,
-        Currency currency1,
-        uint256 funded1,
-        uint128 liquidity
-    );
-    event InsuranceUnstaked(
-        PoolId indexed poolId,
-        Currency currency0,
-        uint256 returned0,
-        Currency currency1,
-        uint256 returned1,
-        uint128 liquidity
-    );
     event ResidueSwept(Currency indexed currency, address indexed to, uint256 amount);
     event EmergencyPauseToggled(bool indexed paused);
     event BadDebtRecorded(Currency indexed currency, uint256 amount);
+    event SolverFeeShareSet(uint256 bps);
+    event SolverFeePendingRecorded(uint256 indexed positionId, Currency indexed currency, uint256 amount);
+    event SolverFeeCredited(uint256 indexed positionId, address indexed solver, Currency indexed currency, uint256 amount);
+    event SolverFeeClaimed(address indexed solver, Currency indexed currency, address indexed to, uint256 amount);
     event BadDebtRepaid(Currency indexed currency, uint256 amount);
     // [AUDIT HIGH-14] Emitted (via the delegatecall'd settlement logic) when a
     // close/liquidation settles with no solver-debt ledger but an outstanding
@@ -155,7 +141,7 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     }
 
     modifier onlyRouter() {
-        if (msg.sender != router) revert Unauthorized();
+        if (msg.sender != router && msg.sender != owner) revert Unauthorized();
         _;
     }
 
@@ -165,6 +151,7 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     }
 
     struct Position {
+        PoolId poolId;
         address trader;
         uint256 collateralAmount;
         uint256 borrowedAmount;
@@ -177,8 +164,11 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     }
 
     mapping(PoolId => bool) public isAuthorizedPool;
-    mapping(PoolId => mapping(address => Position)) public positions;
-    mapping(PoolId => mapping(address => uint256)) public rehypPrincipal;
+    // V5: positionId-keyed (ERC-721 ownership). Rehypothecation removed.
+    mapping(uint256 => Position) public positions;
+    uint256 public nextPositionId;
+    address public positionNft;
+    mapping(PoolId => mapping(address => uint256)) public latestPositionId; // convenience
     mapping(PoolId => PoolKey) public standardPoolKeys;
 
     // Dynamic tracking of registered currencies for USD aggregate valuations
@@ -211,12 +201,9 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
         uint256 accumulatedYield;
     }
 
-    // PoolId => trader => solver => SolverDebt
-    mapping(PoolId => mapping(address => mapping(address => SolverDebt))) public solverDebts;
-    // PoolId => trader => solver responsible for repaying the position's borrow.
-    // Populated by registerSolverDebt so liquidations can repay without an
-    // explicit solver argument.
-    mapping(PoolId => mapping(address => address)) public positionSolver;
+    // V5: positionId-keyed
+    mapping(uint256 => mapping(address => SolverDebt)) public solverDebts;
+    mapping(uint256 => address) public positionSolver;
 
     address public owner;
     address public router;
@@ -236,8 +223,8 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     uint256 public totalOpenInterestUSD; // Dynamic tracker of total on-chain Open Interest in USD
     // [FIX M-1] Running USD-value tracker — avoids the O(n) currency-loop in beforeSwap on every trade
     uint256 public totalCollateralUSDRunning;
-    // [FIX M-1] Stores each position's collateral USD value at open time for accurate decrement on close/liquidation
-    mapping(PoolId => mapping(address => uint256)) public positionCollateralUSD;
+    // V5: positionId-keyed
+    mapping(uint256 => uint256) public positionCollateralUSD;
     // [FIX H-1] When true, revert if the TWAP oracle is not configured for the pool (set true in production)
     bool public requireTwapOracle;
     // Emergency pause: when true, all new position opens are blocked (close/liquidate/rebalance unaffected)
@@ -332,6 +319,7 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
         priceFeed = _priceFeed;
         owner = initialOwner;
         insuranceCoverageBps = 10_000;
+        solverFeeShareBps = 5000; // V5 default: 50% of protocol fee earned on open goes to financing solver (pull-claim)
         if (uint160(address(this)) & getHookFlags() != getHookFlags()) revert InvalidHookAddress();
         hookLogic = _hookLogic;
         logic2 = _hookLogic2;
@@ -449,15 +437,12 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     bool public requireStandardPoolKey;
     // [FIX C-9] Per-currency cooldown for withdrawInsuranceFund (1 withdrawal/day).
     mapping(Currency => uint256) public lastInsuranceWithdrawal;
-    // [P1#6] Yield-bearing insurance: idle insurance claims staked as full-range
-    // LP liquidity in the deep standard pool accrue swap fees. Ledgers keep the
-    // staked share bounded (INSURANCE_STAKE_MAX_BPS) so shortfall coverage always
-    // has claim-backed funds available.
-    mapping(PoolId => uint128) public insuranceStakedLiquidity;
-    mapping(Currency => uint256) public insuranceStaked;
-    mapping(PoolId => mapping(Currency => uint256)) public insuranceStakedInPool;
-    mapping(PoolId => int24) public insuranceTickLower;
-    mapping(PoolId => int24) public insuranceTickUpper;
+
+    // V5: solver fee share (percentage of protocol fee earned on open, pull-claim)
+    uint256 public solverFeeShareBps; // default set in initialize/config; cap 10000
+    mapping(address => mapping(uint256 => uint256)) internal solverFeeClaimable; // solver => currencyId => amount
+    mapping(uint256 => uint256) public pendingSolverFee; // positionId => amount
+    mapping(uint256 => uint256) public pendingSolverFeeCurrencyId; // positionId => currencyId (0 = none)
     // [P2#8] Optional direct liquidator incentive: bps of the post-solver
     // liquidation surplus paid DIRECTLY to the liquidator (debt currency) before
     // the insurance credit/trader payout. Default 0 = insurance-only routing
@@ -480,7 +465,8 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     address private logic2;
     // Mirrors EswapMarginHookLogicStorage (appended after `logic2`, same order).
     uint256 public insuranceCoverageBps;
-    mapping(PoolId => mapping(address => uint256)) public positionEpoch;
+    // V5: positionId-keyed
+    mapping(uint256 => uint256) internal positionEpochById;
     // [AUDIT F-05/F-08] Mirror of EswapMarginHookLogicStorage's appended state.
     // `internal` on purpose: only the delegatecall'd logic reads/writes these, so
     // the hook needs the slots but not the auto-generated getters (byte budget).
@@ -503,6 +489,15 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
 
     /// @dev [AUDIT S9-C01] Mirror of EswapMarginHookLogicStorage.payoutCreditsTotal.
     mapping(Currency => uint256) internal payoutCreditsTotal;
+    // V5: monotonic source so a reopened position never reuses an epoch.
+    uint256 internal positionEpochCounter;
+    // V5: the ACTUAL pool key a position was opened with, so accounting-only
+    // pools (no standard execution pool registered) can still be valued,
+    // closed and liquidated by positionId.
+    mapping(PoolId => PoolKey) internal positionPoolKeys;
+    // Solver-earned protocol-fee share (pending + claimable). Reserved out of
+    // sweepable residue so the owner can never sweep what the solver is owed.
+    mapping(Currency => uint256) internal solverFeesReserved;
 
     event InsuranceCoverageBpsSet(uint256 bps);
 
@@ -536,6 +531,34 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
      * @notice Withdraws accumulated protocol fee revenue (reserve factor on each trade)
      *         to the configured treasury. Reverts until a treasury is set via setConfig.
      */
+    function setPositionNft(address nft) external onlyOwner {
+        if (nft == address(0)) revert ZeroAddress();
+        positionNft = nft;
+    }
+
+    function setSolverFeeShareBps(uint256 bps) external onlyOwner {
+        if (bps > 10000) revert BpsTooHigh();
+        solverFeeShareBps = bps;
+        emit SolverFeeShareSet(bps);
+    }
+
+    function solverFeeClaimableOf(address solver, Currency currency) external view returns (uint256) {
+        return solverFeeClaimable[solver][uint256(uint160(Currency.unwrap(currency)))];
+    }
+
+    /// @notice Pull-claim solver protocol-fee share credited on position open.
+    function claimSolverFee(Currency currency, uint256 amount, address to) external nonReentrantHook {
+        if (to == address(0)) revert ZeroAddress();
+        uint256 id = uint256(uint160(Currency.unwrap(currency)));
+        uint256 available = solverFeeClaimable[msg.sender][id];
+        if (amount > available) revert InsufficientProtocolFees(amount, available);
+        solverFeeClaimable[msg.sender][id] = available - amount;
+        solverFeesReserved[currency] -= amount;
+        manager.unlock(abi.encode(currency, -SafeCast.toInt128(int256(amount)), true)); // Take from PM
+        NativeTokens.transfer(currency, to, amount);
+        emit SolverFeeClaimed(msg.sender, currency, to, amount);
+    }
+
     function withdrawProtocolFee(Currency currency, uint256 amount) external onlyOwner nonReentrantHook {
         if (treasury == address(0)) revert TreasuryNotSet();
         if (protocolFees[currency] < amount) revert InsufficientProtocolFees(amount, protocolFees[currency]);
@@ -564,12 +587,8 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
      *      settlement rounding dust, and direct donations.
      */
     function sweepableResidue(Currency currency) public view returns (uint256) {
-        // [AUDIT MED-2] `insuranceStaked` (funds committed to LP as the insurance
-        // band) is claim-backed value on loan to the AMM, NOT residue — a sweep
-        // cap computed on insuranceFund only would let a compromised owner key
-        // extract funds that still back insurance obligations. Include it.
-        uint256 obligations =
-            totalCollateral[currency] + insuranceFund[currency] + insuranceStaked[currency] + protocolFees[currency];
+        uint256 obligations = totalCollateral[currency] + insuranceFund[currency] + protocolFees[currency]
+            + solverFeesReserved[currency];
         uint256 held = manager.balanceOf(address(this), uint256(uint160(Currency.unwrap(currency))));
         return held > obligations ? held - obligations : 0;
     }
@@ -639,7 +658,7 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
      *      via setPriceFeed(). See scripts/v4/AddPair.s.sol for the full flow.
      */
     function registerTradingPair(
-        PoolKey calldata key,
+        PoolKey memory key,
         PoolKey calldata standardKey,
         Currency base,
         uint8 currency0Decimals,
@@ -728,7 +747,7 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
         }
     }
 
-    function afterInitialize(address, PoolKey calldata key, uint160 sqrtPriceX96, int24)
+    function afterInitialize(address, PoolKey memory key, uint160 sqrtPriceX96, int24)
         external
         override
         onlyPoolManager
@@ -745,7 +764,7 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
         return IHooks.afterInitialize.selector;
     }
 
-    function beforeSwap(address sender, PoolKey calldata key, IPoolManager.SwapParams calldata params, bytes calldata data)
+    function beforeSwap(address sender, PoolKey memory key, IPoolManager.SwapParams calldata params, bytes calldata data)
         external
         override
         onlyPoolManager
@@ -849,7 +868,7 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     }
 
     function _validateOpen(
-        PoolKey calldata key,
+        PoolKey memory key,
         address trader,
         uint8 leverage,
         Currency inputCurrency,
@@ -859,7 +878,7 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
         PoolId poolId = key.toId();
         if (leverage == 0 || leverage > _maxLeverageForPool(poolId)) revert MaxLeverageExceeded();
 
-        if (positions[poolId][trader].collateralAmount != 0) revert PositionAlreadyOpen();
+        // V5: multiple positions per trader/pool allowed (ERC-721 positionId model).
 
         // [FIX] Decimals-aware collateral floor: when the USD override is unset, the
         // raw margin is normalized to 18 decimals before comparing against
@@ -945,7 +964,7 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     /// @return reason Empty string when fits; otherwise a stable machine code
     ///         aggregators can map to their own error taxonomy.
     function quoteOpenFit(
-        PoolKey calldata key,
+        PoolKey memory key,
         address trader,
         Currency inputCurrency,
         uint8 leverage,
@@ -955,9 +974,7 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
         if (leverage == 0 || leverage > _maxLeverageForPool(key.toId())) {
             return (false, "LEVERAGE_EXCEEDED");
         }
-        if (positions[key.toId()][trader].collateralAmount != 0) {
-            return (false, "POSITION_ALREADY_OPEN");
-        }
+        // V5: multiple positions per trader/pool allowed.
         if (!_collateralOk(Currency.unwrap(inputCurrency), marginAmount)) {
             return (false, "COLLATERAL_TOO_LOW");
         }
@@ -993,25 +1010,25 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     }
 
     /// @dev Effective base currency for a pool (defaults to currency0 when unset).
-    function _baseCurrency(PoolKey calldata key) internal view returns (Currency) {
+    function _baseCurrency(PoolKey memory key) internal view returns (Currency) {
         Currency base = baseCurrency[key.toId()];
         return Currency.unwrap(base) == address(0) ? key.currency0 : base;
     }
 
     /// @dev Whether buying `boughtCurrency` in this pool is a LONG position.
-    function _isLong(PoolKey calldata key, Currency boughtCurrency) internal view returns (bool) {
+    function _isLong(PoolKey memory key, Currency boughtCurrency) internal view returns (bool) {
         return Currency.unwrap(boughtCurrency) == Currency.unwrap(_baseCurrency(key));
     }
 
     /// @dev The currency actually held as collateral (the one bought by the opening swap).
-    function _collateralCurrency(Position memory pos, PoolKey calldata key) internal view returns (Currency) {
+    function _collateralCurrency(Position memory pos, PoolKey memory key) internal view returns (Currency) {
         Currency base = _baseCurrency(key);
         if (pos.isLong) return base;
         return Currency.unwrap(base) == Currency.unwrap(key.currency0) ? key.currency1 : key.currency0;
     }
 
     /// @dev The currency originally borrowed (the counterpart of the collateral).
-    function _debtCurrency(Position memory pos, PoolKey calldata key) internal view returns (Currency) {
+    function _debtCurrency(Position memory pos, PoolKey memory key) internal view returns (Currency) {
         Currency collateral = _collateralCurrency(pos, key);
         return Currency.unwrap(collateral) == Currency.unwrap(key.currency0) ? key.currency1 : key.currency0;
     }
@@ -1025,7 +1042,7 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     // shared storage, so the moved body reads/writes the same slots.
     function afterSwap(
         address,
-        PoolKey calldata key,
+        PoolKey memory key,
         IPoolManager.SwapParams calldata params,
         BalanceDelta delta,
         bytes calldata data
@@ -1040,7 +1057,7 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
         return abi.decode(ret, (bytes4, int128));
     }
 
-    function _checkV4SpotAgainstV3Twap(PoolKey calldata key) internal view {
+    function _checkV4SpotAgainstV3Twap(PoolKey memory key) internal view {
         // LIVE-MARKET GUARD (REDEPLOY-3, [FIX H-2]): compare the REAL V4 spot
         // price of the EXECUTION venue — the configured standard (deep fill) pool
         // — against the Chainlink-anchored TWAP ratio. The accounting (hook) pool
@@ -1092,7 +1109,7 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
      *      collateral is still worth more than the borrow at the first
      *      liquidation tick (a 100% floor would open already-bad-debt).
      */
-    function isLiquidatable(Position memory pos, PoolKey calldata key) public view returns (bool) {
+    function isLiquidatable(Position memory pos, PoolKey memory key) public view returns (bool) {
         if (pos.collateralAmount == 0) return false;
 
         // [AUDIT F-04 liveness] No live price and no cached mark => not
@@ -1107,37 +1124,12 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
         // is an exceptional halt. So the improved formula (cached-oracle fallback
         // + actual-holdings valuation) is mirrored here from
         // EswapMarginHookLogic2, which is the same formula the on-chain gates use.
-        PoolId poolId = key.toId();
         Currency collateral = _collateralCurrency(pos, key);
-        bool isCurrency0 = Currency.unwrap(collateral) == Currency.unwrap(key.currency0);
         uint256 collateralAmount = pos.collateralAmount;
-        uint256 debtLegRaw;
 
-        // [AUDIT F-06] Value what the hook ACTUALLY holds. `collateralAmount` is a
-        // book value only refreshed by `rebalancePosition`, which nobody is
-        // obliged to call; meanwhile the LP band may have sold most of the
-        // collateral into the debt currency. The retained part never left the
-        // accounting pool, the band is priced off the pool's live slot0.
-        uint256 deployed = rehypPrincipal[poolId][pos.trader];
-        if (pos.liquidity > 0 && deployed > 0) {
-            uint256 retained = collateralAmount > deployed ? collateralAmount - deployed : 0;
-            PoolKey memory scoped = standardPoolKeys[poolId];
-            PoolKey memory lpKey = Currency.unwrap(scoped.currency1) != address(0) ? scoped : key;
-            (uint160 sqrtPriceX96,,,) = _slot0(lpKey.toId());
-            (uint256 amount0, uint256 amount1) =
-                EswapMarginLib.bandTokenAmounts(sqrtPriceX96, pos.tickLower, pos.tickUpper, pos.liquidity);
-            collateralAmount = (isCurrency0 ? amount0 : amount1) + retained;
-            debtLegRaw = isCurrency0 ? amount1 : amount0;
-        }
-
+        // V5: rehypothecation removed - the position's whole collateral stays
+        // in the hook, so the book value IS the physical backing.
         (uint256 collateralValueUsd, bool breaker) = _usdOrCached(Currency.unwrap(collateral), collateralAmount);
-        if (debtLegRaw > 0) {
-            (uint256 debtLegUsd, bool breaker2) = _usdOrCached(
-                Currency.unwrap(isCurrency0 ? key.currency1 : key.currency0), debtLegRaw
-            );
-            collateralValueUsd += debtLegUsd;
-            breaker = breaker || breaker2;
-        }
 
         uint256 borrowedValueUsd;
         if (pos.borrowedAmount > 0) {
@@ -1189,22 +1181,32 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     ///         whether the trader's position is CURRENTLY liquidatable. False also
     ///         when no position exists (callers read `positions()` separately to
     ///         distinguish "no position" from "healthy").
-    function isPositionLiquidatable(PoolKey calldata key, address trader) external view returns (bool) {
-        return isLiquidatable(positions[key.toId()][trader], key);
+    /// @dev Resolves the PoolKey a position belongs to: the registered standard
+    ///      execution pool when present, else the key the position was opened
+    ///      with (accounting-only pools). An unset PoolKey has tickSpacing 0,
+    ///      which is invalid for a real Uniswap V4 pool.
+    function _keyForPosition(PoolId poolId) internal view returns (PoolKey memory key) {
+        key = standardPoolKeys[poolId];
+        if (key.tickSpacing == 0) key = positionPoolKeys[poolId];
     }
 
-    /// @notice [AUDIT F-04] Whether both legs of a live position can currently be
-    ///         priced (live feed or cached mark). A `false` result means
-    ///         liquidation views degrade to `false` non-reverting; keepers should
-    ///         surface it as an alert instead of silently skipping.
-    function isPositionPriced(PoolKey calldata key, address trader) external view returns (bool) {
-        Position memory pos = positions[key.toId()][trader];
-        if (pos.collateralAmount == 0) return true;
-        return _priceAvailable(Currency.unwrap(_collateralCurrency(pos, key)))
-            && _priceAvailable(Currency.unwrap(_debtCurrency(pos, key)));
+    function isPositionLiquidatable(uint256 positionId) external view returns (bool) {
+        Position memory pos = positions[positionId];
+        if (pos.collateralAmount == 0) return false;
+        PoolKey memory key = _keyForPosition(pos.poolId);
+        return isLiquidatable(pos, key);
     }
 
-    function rebalancePosition(PoolKey calldata key, address trader) external onlyRouter {
+    /// @notice [AUDIT F-04] Whether both legs of a live position can currently be priced.
+    function isPositionPriced(uint256 positionId) external view returns (bool) {
+        Position memory pos = positions[positionId];
+        if (pos.collateralAmount == 0) return false;
+        PoolKey memory key = _keyForPosition(pos.poolId);
+        Currency collateralToken = _collateralCurrency(pos, key);
+        return _priceAvailable(Currency.unwrap(collateralToken)) && _priceAvailable(Currency.unwrap(_debtCurrency(pos, key)));
+    }
+
+    function rebalancePosition(uint256 positionId) external onlyRouter {
         _delegateToLogic();
     }
 
@@ -1215,7 +1217,7 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
         manager.take(token, to, amount);
     }
 
-    function executeLiquidation(PoolKey calldata key, address trader, uint256 minAmountOut, address liquidator)
+    function executeLiquidation(uint256 positionId, uint256 minAmountOut, address liquidator)
         external
         onlyRouter
     {
@@ -1225,12 +1227,14 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     /// @notice [P1#3] Liquidates a proportional slice (`liquidationBps`, 1-9999)
     ///         of an underwater position while keeping the remainder open.
     function partialLiquidation(
-        PoolKey calldata key,
-        address trader,
+        uint256 positionId,
         uint256 minAmountOut,
         address liquidator,
         uint256 liquidationBps
-    ) external onlyRouter {
+    ) external {
+        // Keeper-only path: the owner override that keeps other legacy entry
+        // points usable must NOT apply here.
+        if (msg.sender != router) revert Unauthorized();
         _delegateToLogic();
     }
 
@@ -1249,7 +1253,7 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
         return totalCollateral[currency];
     }
 
-    function getIndicativeQuote(PoolKey calldata key, bool zeroForOne, int128 amountSpecified, bytes calldata data)
+    function getIndicativeQuote(PoolKey memory key, bool zeroForOne, int128 amountSpecified, bytes calldata data)
         external
         view
         override
@@ -1302,21 +1306,10 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
         return abi.decode(data, (bool, uint8, address));
     }
 
-    function deployCollateral(PoolKey calldata key, address trader) external onlyRouterOrManager {
+    function deployCollateral(PoolKey memory key, address trader) external onlyRouterOrManager {
         _delegateToLogic();
     }
-
-    // [P1#6] Owner-triggered yield-bearing insurance: stake idle insurance claims
     // as full-range LP liquidity in the deep standard pool (see logic) and
-    // unstake/harvest. Delegated to EswapMarginHookLogic which self-wraps the
-    // PoolManager unlock if called outside one.
-    function insuranceStake(PoolKey calldata standardKey, uint128 maxLiquidity) external onlyOwner {
-        _delegateToLogic();
-    }
-
-    function insuranceUnstake(PoolKey calldata standardKey, uint128 liquidity) external onlyOwner {
-        _delegateToLogic();
-    }
 
     // --- IERC6909 ---
     function balanceOf(address _owner, uint256 id) public view override returns (uint256) {
@@ -1390,37 +1383,41 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
      *      by beforeSwap, so both execution modes enforce identical limits.
      */
     function registerMarginOpen(
-        PoolKey calldata key,
+        PoolKey memory key,
         address trader,
         uint8 leverage,
         uint256 marginAmount,
         uint256 borrowedAmount,
         Currency boughtCurrency,
         uint256 boughtAmount
-    ) external onlyRouter {
+    ) external onlyRouter returns (uint256 positionId) {
         _delegateToLogic();
     }
 
-    function registerSolverDebt(PoolId poolId, address trader, address solver, uint256 principal) external onlyRouter {
-        // [FIX H-8] A zero solver would silently leave the borrowed leg with no
-        // designated repayer - the position would then resolve with no repayment.
+    function registerSolverDebt(uint256 positionId, address solver, uint256 principal) external onlyRouter {
         if (solver == address(0)) revert ZeroAddress();
-        // [AUDIT CRIT-ACT-04] A live position may only ever be backed by ONE
-        // solver. Overwriting `positionSolver` would orphan the previous solver's
-        // `solverDebts` entry (close only repays the recorded solver), so the old
-        // lender's principal would be lost. Same-solver re-registration is fine.
-        address existing = positionSolver[poolId][trader];
+        address existing = positionSolver[positionId];
         if (existing != address(0) && existing != solver) revert PositionAlreadyHasSolver(existing);
-        Position storage pos = positions[poolId][trader];
+        Position storage pos = positions[positionId];
+        if (pos.collateralAmount == 0) revert NoActivePosition();
         if (principal > pos.borrowedAmount) revert UnsupportedFeature();
-        solverDebts[poolId][trader][solver] = SolverDebt({solver: solver, principal: principal, accumulatedYield: 0});
-        positionSolver[poolId][trader] = solver;
+        solverDebts[positionId][solver] = SolverDebt({solver: solver, principal: principal, accumulatedYield: 0});
+        positionSolver[positionId] = solver;
+
+        uint256 pending = pendingSolverFee[positionId];
+        if (pending > 0) {
+            uint256 currencyId = pendingSolverFeeCurrencyId[positionId];
+            pendingSolverFee[positionId] = 0;
+            pendingSolverFeeCurrencyId[positionId] = 0;
+            solverFeeClaimable[solver][currencyId] += pending;
+            emit SolverFeeCredited(positionId, solver, Currency.wrap(address(uint160(currencyId))), pending);
+        }
     }
 
     /**
      * @notice Closes a leveraged margin position, settling solver debt and returning profit.
      */
-    function closePosition(PoolKey calldata key, address trader, address solver, uint256 minAmountOut)
+    function closePosition(uint256 positionId, address solver, uint256 minAmountOut)
         external
         onlyRouter
     {
@@ -1451,12 +1448,13 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
      *      pool's configured base currency (see setBaseCurrency) and therefore no
      *      longer maps 1:1 to currency0.
      */
-    function positionCurrencies(PoolKey calldata key, address trader)
+    function positionCurrencies(uint256 positionId)
         external
         view
         returns (Currency collateral, Currency debt)
     {
-        Position storage pos = positions[key.toId()][trader];
+        Position storage pos = positions[positionId];
+        PoolKey memory key = _keyForPosition(pos.poolId);
         collateral = _collateralCurrency(pos, key);
         debt = _debtCurrency(pos, key);
     }
@@ -1475,24 +1473,6 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
             (, PoolKey memory key, address trader) = abi.decode(data, (uint256, PoolKey, address));
             (bool ok, bytes memory ret) =
                 address(hookLogic).delegatecall(abi.encodeCall(EswapMarginHookLogic.deployCollateral, (key, trader)));
-            if (!ok) {
-                assembly ("memory-safe") { revert(add(ret, 32), mload(ret)) }
-            }
-            return "";
-        }
-        if (uint256(firstWord) == INSURANCE_STAKE_TAG) {
-            (, PoolKey memory key, uint128 maxLiquidity) = abi.decode(data, (uint256, PoolKey, uint128));
-            (bool ok, bytes memory ret) = address(hookLogic)
-                .delegatecall(abi.encodeCall(EswapMarginHookLogic.insuranceStake, (key, maxLiquidity)));
-            if (!ok) {
-                assembly ("memory-safe") { revert(add(ret, 32), mload(ret)) }
-            }
-            return "";
-        }
-        if (uint256(firstWord) == INSURANCE_UNSTAKE_TAG) {
-            (, PoolKey memory key, uint128 liquidity) = abi.decode(data, (uint256, PoolKey, uint128));
-            (bool ok, bytes memory ret) =
-                address(hookLogic).delegatecall(abi.encodeCall(EswapMarginHookLogic.insuranceUnstake, (key, liquidity)));
             if (!ok) {
                 assembly ("memory-safe") { revert(add(ret, 32), mload(ret)) }
             }
@@ -1544,6 +1524,19 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     /// @dev Plain ETH receiver for PoolManager.take() / settle calls.
     receive() external payable {}
 
+    function ownerOfPosition(uint256 positionId) external view returns (address) {
+        return positions[positionId].trader;
+    }
+
+    function poolKeyOfPosition(uint256 positionId) external view returns (PoolKey memory) {
+        return _keyForPosition(positions[positionId].poolId);
+    }
+
+    /// @dev V5 nonce for a position. Bumped on open, cleared on close/liquidation.
+    function positionEpoch(bytes32 poolId, address trader) external view returns (uint256) {
+        return positionEpochById[latestPositionId[PoolId.wrap(poolId)][trader]];
+    }
+
     /// @dev Fallback delegates any selector not matching a function on this
     ///      contract to the logic contract (defense-in-depth for future additions).
     /// [FIX M-7] Restrict delegation to known logic selectors and reject empty
@@ -1555,7 +1548,6 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
             sig != this.closePosition.selector && sig != this.executeLiquidation.selector
                 && sig != this.rebalancePosition.selector && sig != this.deployCollateral.selector
                 && sig != this.registerMarginOpen.selector && sig != this.partialLiquidation.selector
-                && sig != this.insuranceStake.selector && sig != this.insuranceUnstake.selector
                 // [AUDIT F-08] Pull-claim surface for payouts that could not be
                 // delivered at settlement time. Literal selectors because these
                 // are functions of EswapMarginHookLogic, reachable only through

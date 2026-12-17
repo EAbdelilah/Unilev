@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test} from "./BaseV4Test.t.sol";
 import {EswapSolverAdapter} from "../EswapSolverAdapter.sol";
@@ -121,8 +122,8 @@ contract EswapSolverAdapterTest is BaseV4Test {
         // path is the hook's own onlyRouter[] registerSolverDebt (the adapter's
         // unauthenticated public forwarder was removed, [FIX M-5]).
         vm.prank(address(adapter));
-        hook.registerSolverDebt(key.toId(), traderAddress, solver, 2 ether);
-        (address solverOut, uint256 principal,) = hook.solverDebts(key.toId(), traderAddress, solver);
+        V5LegacyCompat.registerSolverDebt(address(hook), key.toId(), traderAddress, solver, 2 ether);
+        (address solverOut, uint256 principal,) = V5LegacyCompat.solverDebts(address(hook), key.toId(), traderAddress, solver);
         assertEq(solverOut, solver);
         assertEq(principal, 2 ether);
     }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {Test} from "forge-std/Test.sol";
 import {EswapMarginHook, IPriceFeed} from "../EswapMarginHook.sol";
@@ -119,7 +120,7 @@ contract EswapExitOracleIndependenceTest is Test {
         );
         // ERC-6909 claims for _settleTransientDebt + _settle (2x collateral).
         manager.mint(address(hook), uint256(uint160(address(token1))), 56 ether);
-        (, uint256 collateral,,,,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertGt(collateral, 0, "setup: position should be open");
     }
 
@@ -153,9 +154,9 @@ contract EswapExitOracleIndependenceTest is Test {
         uint256 claimId = uint256(uint160(address(token1)));
         assertGt(hook._claimBalances(address(this), claimId), 0, "setup: claim populated before close");
 
-        hook.closePosition(key, address(this), address(0), 0);
+        V5LegacyCompat.closePosition(address(hook), key, address(this), address(0), 0);
 
-        (, uint256 collateral,,,,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertEq(collateral, 0, "position must be cleared while the oracle is down");
         assertEq(hook._claimBalances(address(this), claimId), 0, "claim balance not cleared");
         assertEq(hook.totalCollateral(key.currency1), 0, "totalCollateral not cleared");
@@ -172,9 +173,9 @@ contract EswapExitOracleIndependenceTest is Test {
         priceFeed.setPrice(address(token0), 1);
         priceFeed.setPrice(address(token1), 1e30);
 
-        hook.closePosition(key, address(this), address(0), 0);
+        V5LegacyCompat.closePosition(address(hook), key, address(this), address(0), 0);
 
-        (, uint256 collateral,,,,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertEq(collateral, 0, "exit must not depend on the oracle's opinion of price");
     }
 
@@ -188,11 +189,11 @@ contract EswapExitOracleIndependenceTest is Test {
         priceFeed.setFail(true);
 
         // The open cached both legs, so the position remains priced.
-        assertTrue(hook.isPositionPriced(key, address(this)), "cached mark keeps the position priced");
+        assertTrue(V5LegacyCompat.isPositionPriced(address(hook), key, address(this)), "cached mark keeps the position priced");
 
-        vm.prank(address(this));
+        uint256 pid = V5LegacyCompat.positionId(address(hook), key, address(this));
         vm.expectRevert(abi.encodeWithSignature("PositionNotLiquidatable()"));
-        hook.executeLiquidation(key, address(this), 0, liquidator);
+        hook.executeLiquidation(pid, 0, liquidator);
     }
 
     /// @dev [AUDIT F-04 liveness] A leg with neither a live read nor a cached
@@ -204,6 +205,7 @@ contract EswapExitOracleIndependenceTest is Test {
         priceFeed.setFail(true);
 
         EswapMarginHook.Position memory pos = EswapMarginHook.Position({
+            poolId: key.toId(),
             trader: address(this),
             collateralAmount: 100 ether,
             borrowedAmount: 1_000 ether, // deeply underwater at any sane mark
@@ -227,12 +229,12 @@ contract EswapExitOracleIndependenceTest is Test {
         priceFeed.setPrice(address(token1), 1);
 
         // Sanity: the hook agrees the position is liquidatable.
-        assertTrue(hook.isPositionLiquidatable(key, address(this)), "setup: position should be liquidatable");
+        assertTrue(V5LegacyCompat.isPositionLiquidatable(address(hook), key, address(this)), "setup: position should be liquidatable");
 
         token0.mint(address(hook), 40 ether);
         token1.mint(address(hook), 40 ether);
         manager.setCurrencyDelta(address(hook), key.currency1, 40 ether);
 
-        hook.executeLiquidation(key, address(this), 0, liquidator);
+        V5LegacyCompat.executeLiquidation(address(hook), key, address(this), 0, liquidator);
     }
 }

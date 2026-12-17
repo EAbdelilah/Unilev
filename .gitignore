@@ -46,3 +46,6 @@ shariah_compliance.html
 /cow-*.json
 /intent.json
 /gap1-4337.json
+
+# V5 profile artifacts
+out-v5/

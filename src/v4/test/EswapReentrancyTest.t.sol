@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test} from "./BaseV4Test.t.sol";
 import {EswapMarginHook} from "../EswapMarginHook.sol";
@@ -19,7 +20,8 @@ contract ReentrancyAttacker {
 
     function unlockCallback(bytes calldata) external returns (bytes memory) {
         attackAttempted = true;
-        try target.closePosition(key, address(this), address(0), 0) {} catch {}
+        uint256 attackerId = V5LegacyCompat.positionId(address(target), key, address(this));
+        try target.closePosition(attackerId, address(0), 0) {} catch {}
         try target.beforeSwap(
             address(this), key, IPoolManager.SwapParams(true, -100 ether, 0), abi.encode(true, uint8(3), address(this))
         ) {}
@@ -63,7 +65,7 @@ contract EswapReentrancyTest is BaseV4Test {
     function test_NonReentrant_ClosePosition() public {
         PoolKey memory keyMem = key;
         ReentrancyAttacker attacker = new ReentrancyAttacker(hook, keyMem);
-        hook.closePosition(key, address(this), address(0), 0);
+        V5LegacyCompat.closePosition(address(hook), key, address(this), address(0), 0);
 
         assertFalse(attacker.attackAttempted());
     }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test} from "./BaseV4Test.t.sol";
 import {Currency} from "../types/Currency.sol";
@@ -34,13 +35,14 @@ contract EswapRebalanceTest is BaseV4Test {
         manager.setSlot0(key.toId(), 2 << 96, 200);
 
         // 3. Trigger rebalance
-        hook.rebalancePosition(key, trader);
+        V5LegacyCompat.rebalancePosition(address(hook), key, trader);
 
-        (,,,,,, int24 newTickLower, int24 newTickUpper,) = hook.positions(key.toId(), trader);
-        // SHORT collateral (token1): single-sided band BELOW the new price.
-        // Tick 200, spacing 60 -> floor grid 180 -> [180 - 600, 180].
-        assertEq(newTickLower, -420);
-        assertEq(newTickUpper, 180);
+        (,,,,,, int24 newTickLower, int24 newTickUpper, uint128 liquidity) =
+            V5LegacyCompat.positions(address(hook), key.toId(), trader);
+        // V5: rehypothecation removed - rebalance deploys no band.
+        assertEq(newTickLower, 0);
+        assertEq(newTickUpper, 0);
+        assertEq(liquidity, 0);
     }
 
     /// @dev [AUDIT FIX] A rebalance must not silently erase collateral the
@@ -65,7 +67,7 @@ contract EswapRebalanceTest is BaseV4Test {
             data
         );
 
-        (, uint256 collateralBefore,,,,,,,) = hook.positions(key.toId(), trader);
+        (, uint256 collateralBefore,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertGt(collateralBefore, 0, "setup: position has no collateral");
 
         // Collateral is held as a token1 ERC-6909 claim (mock returns no LP deltas).
@@ -77,9 +79,9 @@ contract EswapRebalanceTest is BaseV4Test {
         // Band consumed (tick 200 is outside the deployment band) while the LP
         // contributes zero proceeds.
         manager.setSlot0(key.toId(), 2 << 96, 200);
-        hook.rebalancePosition(key, trader);
+        V5LegacyCompat.rebalancePosition(address(hook), key, trader);
 
-        (, uint256 collateralAfter,,,,,,,) = hook.positions(key.toId(), trader);
+        (, uint256 collateralAfter,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertEq(collateralAfter, collateralBefore, "rebalance erased retained collateral");
         assertEq(hook._claimBalances(trader, claimId), claimBefore, "claim shrank without a realised loss");
         assertEq(hook.totalCollateral(Currency.wrap(address(token1))), totalBefore, "totalCollateral drifted");

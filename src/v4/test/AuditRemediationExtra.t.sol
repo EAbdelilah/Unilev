@@ -3,7 +3,6 @@ pragma solidity ^0.8.24;
 
 import {Test} from "forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {EswapFlashVault} from "../EswapFlashVault.sol";
 import {EswapLeverageAdapter} from "../EswapLeverageAdapter.sol";
 import {EswapRouter} from "../EswapRouter.sol";
 import {PriceFeed} from "../PriceFeed.sol";
@@ -56,93 +55,7 @@ contract AdapterHarness is EswapLeverageAdapter {
 contract AuditRemediationExtra is Test {
     uint256 internal constant PRE_SIGNED = uint256(keccak256("GPv2Signing.Scheme.PreSign"));
 
-    // ─── CRIT-ACT-04: EswapFlashVault.pull destination ─────────────────────
-
-    function test_FlashVault_Pull_RejectsArbitraryDestination() public {
-        ERC20Mock token = new ERC20Mock("USD Coin", "USDC");
-        EswapFlashVault vault = new EswapFlashVault(IERC20(address(token)), address(this));
-        address solver = makeAddr("solver");
-        address attacker = makeAddr("attacker");
-
-        vault.setSolver(solver);
-        token.mint(address(this), 1_000e6);
-        token.approve(address(vault), type(uint256).max);
-        vault.fund(1_000e6);
-
-        vm.prank(solver);
-        vm.expectRevert(EswapFlashVault.UnauthorizedDestination.selector);
-        vault.pull(attacker, 1_000e6, "drain");
-
-        assertEq(token.balanceOf(attacker), 0, "no reserve left the vault");
-    }
-
-    function test_FlashVault_DebtCeiling_EnforcedAndAdjustable() public {
-        ERC20Mock token = new ERC20Mock("USD Coin", "USDC");
-        EswapFlashVault vault = new EswapFlashVault(IERC20(address(token)), address(this));
-        address solver = makeAddr("solver");
-        vault.setSolver(solver);
-        vault.setSolverRouter(solver);
-        token.mint(address(this), 10_000e6);
-        token.approve(address(vault), type(uint256).max);
-        vault.fund(10_000e6);
-
-        vault.setMaxOutstanding(500e6);
-        vm.prank(solver);
-        vm.expectRevert(abi.encodeWithSelector(EswapFlashVault.DebtCeilingExceeded.selector, 600e6, 500e6));
-        vault.pull(solver, 600e6, "over");
-
-        vm.prank(solver);
-        vault.pull(solver, 400e6, "within");
-        assertEq(vault.outstanding(solver), 400e6);
-
-        // Raising the ceiling is an admin action; the default was never hit.
-        vault.setMaxOutstanding(1_000e6);
-        vm.prank(solver);
-        vault.pull(solver, 600e6, "after raise");
-        assertEq(vault.outstanding(solver), 1_000e6);
-
-        // [AUDIT S12-11] Over-repay must only pull `owed` (1_000e6), never the
-        // excess passed by the caller.
-        token.mint(solver, 500e6); // solver now holds 1_000e6 pulled + 500e6 = 1_500e6
-        vm.startPrank(solver);
-        token.approve(address(vault), type(uint256).max);
-        vault.repay(1_500e6);
-        vm.stopPrank();
-        assertEq(vault.outstanding(solver), 0, "debt cleared");
-        assertEq(token.balanceOf(solver), 500e6, "excess 500e6 stays with the solver");
-    }
-
-    function test_FlashVault_Pull_SolverAndRouterOnly() public {
-        ERC20Mock token = new ERC20Mock("USD Coin", "USDC");
-        EswapFlashVault vault = new EswapFlashVault(IERC20(address(token)), address(this));
-        address solver = makeAddr("solver");
-        address router = makeAddr("router");
-
-        vault.setSolver(solver);
-        vault.setSolverRouter(router);
-        token.mint(address(this), 1_000e6);
-        token.approve(address(vault), type(uint256).max);
-        vault.fund(1_000e6);
-
-        vm.prank(solver);
-        vault.pull(router, 400e6, "escrow");
-        assertEq(token.balanceOf(router), 400e6);
-        assertEq(vault.outstanding(solver), 400e6, "draw recorded as outstanding");
-
-        vm.prank(solver);
-        vault.pull(solver, 100e6, "topup");
-        assertEq(token.balanceOf(solver), 100e6);
-
-        // Repay clears the outstanding ledger.
-        token.mint(solver, 500e6);
-        vm.startPrank(solver);
-        token.approve(address(vault), type(uint256).max);
-        vault.repay(500e6);
-        vm.stopPrank();
-        assertEq(vault.outstanding(solver), 0, "repaid");
-    }
-
-    // ─── HIGH-ACT-03 + MED-12: PriceFeed bounds and decimals ───────────────
+    // (FlashVault tests removed: EswapFlashVault folded into V5 EswapSolverVault.)
 
     function test_PriceFeed_SetFeed_RejectsDecimalsMismatch() public {
         PriceFeed feed = new PriceFeed();

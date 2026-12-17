@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test} from "./BaseV4Test.t.sol";
 import {EswapMarginHook} from "../EswapMarginHook.sol";
@@ -29,6 +30,7 @@ contract EswapSolvencyTest is BaseV4Test {
 
         // isLong=false (zeroForOne=true), collateral=token1, borrow=token0
         EswapMarginHook.Position memory pos = EswapMarginHook.Position({
+            poolId: key.toId(),
             trader: address(this),
             collateralAmount: 200 ether, // $200 token0
             borrowedAmount: 100 ether, // $100 token1
@@ -49,6 +51,7 @@ contract EswapSolvencyTest is BaseV4Test {
 
         // isLong=false, collateral=token1 @ 0.5, borrow=token0 @ 1
         EswapMarginHook.Position memory pos = EswapMarginHook.Position({
+            poolId: key.toId(),
             trader: address(this),
             collateralAmount: 100 ether, // value=$50
             borrowedAmount: 80 ether, // value=$80
@@ -116,9 +119,9 @@ contract EswapSolvencyTest is BaseV4Test {
         // folded back into the trader's own balance delta.
         address keeper = address(0xCAFE);
         uint256 keeperBalBefore = token0.balanceOf(keeper);
-        hook.executeLiquidation(key, address(this), 0, keeper);
+        V5LegacyCompat.executeLiquidation(address(hook), key, address(this), 0, keeper);
 
-        (address trader, uint256 collateral,,,,,,,) = hook.positions(key.toId(), address(this));
+        (address trader, uint256 collateral,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertEq(trader, address(0));
         assertEq(collateral, 0);
         // [FIX H-5b / F-07] The 3% liquidation reward is credited to the insurance
@@ -169,9 +172,9 @@ contract EswapSolvencyTest is BaseV4Test {
         token1.mint(address(hook), 100 ether);
         manager.setNextSwapDelta(0.47 ether, -0.3 ether);
 
-        hook.executeLiquidation(key, address(this), 0, address(this));
+        V5LegacyCompat.executeLiquidation(address(hook), key, address(this), 0, address(this));
 
-        (address trader, uint256 collateral,,,,,,,) = hook.positions(key.toId(), address(this));
+        (address trader, uint256 collateral,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertEq(trader, address(0));
         assertEq(collateral, 0);
     }
@@ -191,9 +194,9 @@ contract EswapSolvencyTest is BaseV4Test {
         // debt [FIX C-7] instead of reverting and stranding the position forever.
         manager.setNextSwapDelta(0.47 ether, -0.3 ether);
 
-        hook.executeLiquidation(key, address(this), 0, address(this));
+        V5LegacyCompat.executeLiquidation(address(hook), key, address(this), 0, address(this));
 
-        (address trader, uint256 collateral,,,,,,,) = hook.positions(key.toId(), address(this));
+        (address trader, uint256 collateral,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertEq(trader, address(0), "position cleared despite insufficient insurance");
         assertEq(collateral, 0, "position collateral cleared");
         assertEq(hook.badDebt(key.currency0), 3.53 ether, "uncovered shortfall booked as protocol bad debt");

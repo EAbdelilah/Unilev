@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test, PriceFeedMock, ERC20Mock} from "./BaseV4Test.t.sol";
 import {PoolManagerCallbackMock} from "./mocks/PoolManagerMock.sol";
@@ -169,13 +170,14 @@ contract EswapERC7683Test is BaseV4Test {
 
         // 3. Verify on-chain position created successfully for trader with correct parameters
         (address posTrader, uint256 collateral, uint256 borrowed, uint8 posLeverage,,,,, uint128 liquidity) =
-            hook.positions(key.toId(), trader);
+            V5LegacyCompat.positions(address(hook), key.toId(), trader);
 
         assertEq(posTrader, trader);
         assertEq(posLeverage, 5);
         assertEq(borrowed, 40 ether);
         assertEq(collateral, (48 ether * 9990) / 10000); // 0.1% fee deducted
-        assertGt(liquidity, 0, "collateral rehypothecation should be deployed");
+        // V5: rehypothecation removed - no LP band is deployed.
+        assertEq(liquidity, 0, "V5: no rehypothecation band");
     }
 
     /// @dev [FIX H-3] The signed minAmountOut must be enforced inside the swap: a
@@ -217,7 +219,7 @@ contract EswapERC7683Test is BaseV4Test {
         ext.initiate(order, signature, "");
 
         // Position must NOT exist: the revert backed out the whole open.
-        (address posTrader,,,,,,,,) = hook.positions(key.toId(), trader);
+        (address posTrader,,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertEq(posTrader, address(0), "no position may exist after a slippage revert");
     }
 }

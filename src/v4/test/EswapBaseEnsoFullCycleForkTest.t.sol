@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {Test, console2} from "forge-std/Test.sol";
 import {EswapMarginHook} from "../EswapMarginHook.sol";
@@ -145,6 +146,7 @@ contract EswapBaseEnsoFullCycleForkTest is Test, IUnlockCallback {
         console2.log("[step] router deploy");
         deployCodeTo("EswapRouter.sol:EswapRouter", abi.encode(address(pm)), BaseEnsoRoute.TAKER);
         router = EswapRouter(payable(BaseEnsoRoute.TAKER));
+        router.setTrustedHook(hookAddr);
         console2.log("[step] wiring");
         hook.setRouterAndMinCollateralUsd(address(router), 0);
         router.setSolverWhitelist(solver, true);
@@ -304,7 +306,7 @@ contract EswapBaseEnsoFullCycleForkTest is Test, IUnlockCallback {
         require(collateral > 0, "aggregator open must produce collateral");
 
         (address posTrader, uint256 posCollateral, uint256 borrowed, uint8 lev, bool isLong,,,,) =
-            hook.positions(hookLocalKey.toId(), trader);
+            V5LegacyCompat.positions(address(hook), hookLocalKey.toId(), trader);
         assertEq(posTrader, trader, "Enso open credits the recipient");
         uint256 feeBps = hook.protocolFeeFor(trader);
         uint256 expectedCollateral = collateral - (collateral * feeBps) / 10000;
@@ -313,7 +315,7 @@ contract EswapBaseEnsoFullCycleForkTest is Test, IUnlockCallback {
         assertEq(borrowed, solverPrincipal, "borrow = margin*(leverage-1)");
         assertTrue(isLong, "USDC->WETH must be LONG on Base");
 
-        (address debtSolver,,) = hook.solverDebts(hookLocalKey.toId(), trader, solver);
+        (address debtSolver,,) = V5LegacyCompat.solverDebts(address(hook), hookLocalKey.toId(), trader, solver);
         assertEq(debtSolver, solver, "solver debt registered for the borrow leg");
         assertEq(
             RealIERC20(BASE_WETH).balanceOf(address(router)) - routerStartWeth,
@@ -324,10 +326,10 @@ contract EswapBaseEnsoFullCycleForkTest is Test, IUnlockCallback {
         uint256 solverBeforeClose = RealIERC20(BASE_USDC).balanceOf(solver);
 
         vm.prank(trader);
-        router.closePosition(address(hook), hookLocalKey, trader, solver, 0);
+        V5LegacyCompat.routerClosePosition(address(router), address(hook), hookLocalKey, trader, solver, 0);
 
         (address cleared, uint256 collAfter, uint256 _b, uint8 _l, bool _lng, uint160 _lsp, int24 _tl, int24 _tu, uint128 liqAfter) =
-            hook.positions(hookLocalKey.toId(), trader);
+            V5LegacyCompat.positions(address(hook), hookLocalKey.toId(), trader);
         assertEq(cleared, address(0), "position cleared after close");
         assertEq(collAfter, 0, "collateral cleared after close");
         assertEq(liqAfter, 0, "LP stake closed after close");
@@ -396,7 +398,7 @@ contract EswapBaseEnsoFullCycleForkTest is Test, IUnlockCallback {
         );
 
         vm.prank(trader);
-        router.closePosition(address(hook), hookLocalKey, trader, solver, 0);
+        V5LegacyCompat.routerClosePosition(address(router), address(hook), hookLocalKey, trader, solver, 0);
 
         // [THE BUG] Settlement on the real PM drained the fee-backed claim.
         uint256 feesAfterClose = hook.protocolFees(feeCcy);
@@ -482,14 +484,14 @@ contract EswapBaseEnsoFullCycleForkTest is Test, IUnlockCallback {
 
         // --- 6. Accounting is intact: position + solver debt for the borrow. ---
         (address posTrader, uint256 posCollateral, uint256 borrowed, uint8 lev, bool isLong,,,,) =
-            hook.positions(hookLocalKey.toId(), trader);
+            V5LegacyCompat.positions(address(hook), hookLocalKey.toId(), trader);
         assertEq(posTrader, trader, "position credited to trader");
         assertGt(posCollateral, 0, "collateral recorded");
         assertEq(borrowed, borrowLeg, "borrowed == solver-funded leg");
         assertEq(lev, leverage, "leverage");
         assertTrue(isLong, "USDC->WETH is long");
 
-        (address debtSolver, uint256 principal,) = hook.solverDebts(hookLocalKey.toId(), trader, solver);
+        (address debtSolver, uint256 principal,) = V5LegacyCompat.solverDebts(address(hook), hookLocalKey.toId(), trader, solver);
         assertEq(debtSolver, solver, "solver debt registered");
         assertEq(principal, borrowLeg, "solver principal == borrow leg (senior debt)");
     }

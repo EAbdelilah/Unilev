@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test} from "./BaseV4Test.t.sol";
 import {EswapMarginHook} from "../EswapMarginHook.sol";
@@ -177,7 +178,7 @@ contract EswapV4CoreProofTest is BaseV4Test {
 
         // Margin hookData -> the position record is written, with a 1x (zero) borrow.
         (address posTrader, uint256 posCollateral, uint256 posBorrowed,,,,,,) =
-            realHook.positions(poolId, address(this));
+            V5LegacyCompat.positions(address(realHook), poolId, address(this));
         assertEq(posTrader, address(this));
         assertGt(posCollateral, 0);
         assertEq(posBorrowed, 0);
@@ -291,7 +292,7 @@ contract EswapV4CoreProofTest is BaseV4Test {
             data
         );
         (address longTrader, uint256 longCollateral, uint256 longBorrow,, bool longIsLong,,,,) =
-            hook.positions(key.toId(), address(this));
+            V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertEq(longTrader, address(this));
         assertTrue(longIsLong);
         assertEq(longBorrow, 400 ether);
@@ -313,7 +314,7 @@ contract EswapV4CoreProofTest is BaseV4Test {
             shortData
         );
         (address shortTrader, uint256 shortCollateral, uint256 shortBorrow,, bool shortIsLong,,,,) =
-            hook.positions(key.toId(), address(1));
+            V5LegacyCompat.positions(address(hook), key.toId(), address(1));
         assertEq(shortTrader, address(1));
         assertFalse(shortIsLong);
         assertEq(shortBorrow, 400 ether);

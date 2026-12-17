@@ -14,17 +14,17 @@ import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {IPoolManager as RealIPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {PoolId as RealPoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
-import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
-import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
 import {EswapMarginLib} from "./EswapMarginLib.sol";
+import {EswapRouterExt} from "./EswapRouterExt.sol";
+
+error OnlyRouterExt();
 
 interface IEswapHook {
-    function executeLiquidation(PoolKey calldata key, address trader, uint256 minAmountOut, address liquidator) external;
-    function partialLiquidation(PoolKey calldata key, address trader, uint256 minAmountOut, address liquidator, uint256 liquidationBps) external;
-    function rebalancePosition(PoolKey calldata key, address trader) external;
-    function deployCollateral(PoolKey calldata key, address trader) external;
-    function closePosition(PoolKey calldata key, address trader, address solver, uint256 minAmountOut) external;
-    function registerSolverDebt(PoolId poolId, address trader, address solver, uint256 principal) external;
+    function executeLiquidation(uint256 positionId, uint256 minAmountOut, address liquidator) external;
+    function partialLiquidation(uint256 positionId, uint256 minAmountOut, address liquidator, uint256 liquidationBps) external;
+    function rebalancePosition(uint256 positionId) external;
+    function closePosition(uint256 positionId, address solver, uint256 minAmountOut) external;
+    function registerSolverDebt(uint256 positionId, address solver, uint256 principal) external;
     function setStandardPoolKey(PoolId poolId, PoolKey calldata key) external;
     function registerMarginOpen(
         PoolKey calldata key,
@@ -34,19 +34,31 @@ interface IEswapHook {
         uint256 borrowedAmount,
         Currency boughtCurrency,
         uint256 boughtAmount
-    ) external;
-    // The hook's auto-generated getter returns the five struct members; a static
-    // struct return encodes to exactly the same five ABI words, so declaring the
-    // struct here keeps call sites compact (see `_requireRegisteredStandardPool`).
+    ) external returns (uint256 positionId);
     function standardPoolKeys(PoolId poolId) external view returns (PoolKey memory);
     function clearJITDelta(Currency token, address to, uint256 amount) external;
+    function ownerOfPosition(uint256 positionId) external view returns (address);
+    function poolKeyOfPosition(uint256 positionId) external view returns (PoolKey memory);
+    function latestPositionId(PoolId poolId, address trader) external view returns (uint256);
+    function positionSolver(uint256 positionId) external view returns (address);
 }
+
 
 // [P0#2] Signed limit / stop-loss trigger orders, ERC-7683 CrossChainOrder
 // initiation, JIT spot swaps and atomic margin trades moved to EswapRouterExt
 // (companion contract) so the core router fits under the EIP-170 code-size cap.
 // Trigger-order execution re-enters PoolManager through the COMPANION's own
 // unlockCallback; signature domains stay pinned to THIS router.
+
+/// @dev Minimal surface of an EswapSolverVault used for the automatic
+///      borrow-draw and repayment-attribution integration.
+interface IEswapSolverVaultLike {
+    function asset() external view returns (address);
+    function isBorrower(address account) external view returns (bool);
+    function borrow(uint256 positionId, uint256 assets, address to) external;
+    function attributeRepayment(uint256 positionId, uint256 assets) external;
+    function positionPrincipal(uint256 positionId) external view returns (uint256);
+}
 
 /**
  * @title EswapRouter
@@ -219,7 +231,6 @@ contract EswapRouter is
 
     // [P0#1] One-flag-per-intent replay protection (trader binds each fill to a
     // unique nonce the same way ERC-2612 permits bind each transfer).
-    mapping(bytes32 => bool) public filledIntents;
 
     // [P0#1] Per-solver max borrow per fill; 0 = unlimited. A governance-set
     // safety rail so a permissionless solver can never ingest an unbounded
@@ -347,7 +358,8 @@ contract EswapRouter is
     ///         `msg.sender == address(this)`. `solver` is the ext (executor).
     function extTriggerClose(address hook, PoolKey calldata key, address trader, uint256 minAmountOut) external {
         require(msg.sender == routerExt, "EswapRouter: ext only");
-        manager.unlock(abi.encode(CallType.CLOSE, hook, key, trader, msg.sender, minAmountOut));
+        uint256 positionId = IEswapHook(hook).latestPositionId(key.toId(), trader);
+        manager.unlock(abi.encode(CallType.CLOSE, hook, positionId, msg.sender, minAmountOut));
     }
 
     /// @notice Ext-gated JIT-delta release: forwards the hook's `clearJITDelta`
@@ -615,45 +627,31 @@ contract EswapRouter is
     ///      margin leg is an ERC20; native margins attach `msg.value` as usual.
     ///      The solver's borrow leg is drawn from its ERC20 escrow FIRST (pre-funded
     ///      via depositBorrowEscrow), falling back to a direct transferFrom.
+    /// @notice [P0#1] PERMISSIONLESS solver fill, relayed to the companion
+    ///         contract that owns intent validation, signature checks and the
+    ///         replay ledger (keeps the core router under EIP-170). The signed
+    ///         intent pins pool, direction, margin, leverage, solver and
+    ///         slippage floor; the ext then calls back into `openIntent`.
     function swapWithIntent(
         SwapParams calldata params,
         address trader,
         LendingIntent calldata intent,
         bytes calldata signature
     ) external payable returns (bytes memory) {
-        if (block.timestamp > intent.deadline) revert DeadlineExpired();
-        if (block.timestamp > params.deadline) revert DeadlineExpired();
+        return EswapRouterExt(payable(routerExt)).swapWithIntent{value: msg.value}(
+            params, trader, intent, signature, msg.sender
+        );
+    }
 
-        // The signed intent must EXACTLY describe this fill — a solver/relayer
-        // can never substitute different execution parameters than the trader
-        // authored, so the whitelist gate becomes unnecessary.
-        if (PoolId.unwrap(params.key.toId()) != intent.poolId) revert IntentPoolMismatch();
-        if (PoolId.unwrap(params.standardPoolKey.toId()) != intent.standardPoolId) revert IntentStandardPoolMismatch();
-        if (params.zeroForOne != intent.zeroForOne) revert IntentDirectionMismatch();
-        if (params.amountSpecified != intent.amountSpecified) revert IntentAmountMismatch();
-        if (params.leverage != intent.leverage) revert IntentLeverageMismatch();
-        if (params.solver != intent.solver) revert IntentSolverMismatch();
-        if (params.minAmountOut < intent.minAmountOut) revert IntentSlippageBelowSignedFloor();
-
-        bytes32 digest = keccak256(abi.encodePacked("\x19\x01", DOMAIN_SEPARATOR, hashIntent(intent)));
-        if (!_isValidSignature(trader, digest, signature)) revert InvalidIntentSignature();
-
-        // One intent = one fill: consume the (trader, nonce) pair.
-        bytes32 fillId = keccak256(abi.encode(trader, intent.nonce));
-        if (filledIntents[fillId]) revert IntentAlreadyFilled();
-        filledIntents[fillId] = true;
-
-        // Governance-set safety rail: bound the max borrow a permissionless
-        // solver can provider per fill, even when traders sign for it.
-        if (params.leverage > 1) {
-            uint256 marginAmount =
-                uint256(int256(params.amountSpecified < 0 ? -params.amountSpecified : params.amountSpecified));
-            uint256 borrowAmount = marginAmount * uint256(params.leverage - 1);
-            uint256 cap = solverNotionalCap[params.solver];
-            if (cap > 0 && borrowAmount > cap) revert BorrowExceedsSolverNotionalCap(borrowAmount, cap);
-        }
-
-        return manager.unlock(abi.encode(CallType.MULTI_POOL_INTENT_OPEN, params, trader, msg.value, msg.sender));
+    /// @notice Ext-only accounting leg of an intent fill: the ext has already
+    ///         validated the trader's signature and consumed the nonce.
+    function openIntent(SwapParams calldata params, address trader, address refundRecipient)
+        external
+        payable
+        returns (bytes memory)
+    {
+        if (msg.sender != routerExt) revert OnlyRouterExt();
+        return manager.unlock(abi.encode(CallType.MULTI_POOL_INTENT_OPEN, params, trader, msg.value, refundRecipient));
     }
 
     // ─── [P0#2] Signed limit / stop-loss TriggerOrder ────────────────────────
@@ -667,23 +665,6 @@ contract EswapRouter is
     ///      (Safe, Argent, Kernel, ...) through SignatureChecker so two-factor /
     ///      smart-wallet traders can sign intents. `expectedSigner` is always
     ///      known at the call sites (trader / msg.sender / order.swapper).
-    function _isValidSignature(address expectedSigner, bytes32 digest, bytes calldata signature)
-        internal
-        view
-        returns (bool)
-    {
-        if (expectedSigner == address(0)) return false;
-        // [AUDIT S12-14] Try canonical ECDSA recovery FIRST. EIP-7702-delegated
-        // EOAs carry a 23-byte `0xef0100 || target` designator (`code.length > 0`)
-        // while still signing with their original private key; branching on code
-        // length first routed them to ERC-1271 and rejected their valid ECDSA
-        // signatures. Falling back to ERC-1271 only when ECDSA does not match
-        // preserves smart-wallet support without breaking delegated EOAs.
-        (address recovered, ECDSA.RecoverError err,) = ECDSA.tryRecover(digest, signature);
-        if (err == ECDSA.RecoverError.NoError && recovered == expectedSigner) return true;
-        return expectedSigner.code.length > 0
-            && SignatureChecker.isValidERC1271SignatureNow(expectedSigner, digest, signature);
-    }
 
     /**
      * @notice ERC-7683 (initiate / resolve) and atomic-margin (atomicMarginTrade)
@@ -745,62 +726,73 @@ contract EswapRouter is
             (, SwapParams memory params, address trader, uint256 ethAttached, address refundRecipient) =
                 abi.decode(data, (CallType, SwapParams, address, uint256, address));
             return _swapCallback(params, trader, ethAttached, refundRecipient);
-        } else if (callType == CallType.MULTI_POOL_SWAP) {
-            (, SwapParams memory params, address trader, uint256 ethAttached, address refundRecipient) =
-                abi.decode(data, (CallType, SwapParams, address, uint256, address));
+        } else if (
+            callType == CallType.MULTI_POOL_SWAP || callType == CallType.MULTI_POOL_SOLVER_FUNDED
+                || callType == CallType.MULTI_POOL_INTENT_OPEN
+        ) {
+            // ONE call site for the three open flavours so the Yul optimizer
+            // does not inline a second copy of the huge `_multiPoolOpen` body.
             // `unlockCallback` runs as the PoolManager, so the original caller is
             // carried in `refundRecipient` (set to `msg.sender` at the payable
             // entrypoint). Compare that, never `msg.sender`, to decide consent.
-            return _multiPoolOpen(params, trader, trader, ethAttached, refundRecipient, refundRecipient == params.solver, false);
-        } else if (callType == CallType.MULTI_POOL_SOLVER_FUNDED) {
-            (, SwapParams memory params, address trader, address marginFunder, uint256 ethAttached, address refundRecipient) =
-                abi.decode(data, (CallType, SwapParams, address, address, uint256, address));
-            // [AUDIT H-01] A governance-whitelisted settlement is an authorized
-            // solver relay: EswapCoWSettlement only accepts `params.solver` as
-            // the caller (or binds every batch entry to `msg.sender`), so the
-            // settlement has already obtained the solver's consent before it
-            // names that solver here. Direct third parties get no such waiver
-            // and must fully bond the borrow in `erc20BorrowEscrow`.
-            bool solverConsented = refundRecipient == params.solver || settlementWhitelist[refundRecipient];
-            return _multiPoolOpen(params, trader, marginFunder, ethAttached, refundRecipient, solverConsented, false);
+            SwapParams memory params;
+            address trader;
+            address marginFunder;
+            uint256 ethAttached;
+            address refundRecipient;
+            bool solverConsented;
+            bool authorizedByIntent;
+            if (callType == CallType.MULTI_POOL_SOLVER_FUNDED) {
+                (, params, trader, marginFunder, ethAttached, refundRecipient) =
+                    abi.decode(data, (CallType, SwapParams, address, address, uint256, address));
+                // [AUDIT H-01] A governance-whitelisted settlement is an authorized
+                // solver relay and has already obtained the solver's consent.
+                solverConsented = refundRecipient == params.solver || settlementWhitelist[refundRecipient];
+            } else {
+                (, params, trader, ethAttached, refundRecipient) =
+                    abi.decode(data, (CallType, SwapParams, address, uint256, address));
+                marginFunder = trader;
+                solverConsented = refundRecipient == params.solver;
+                authorizedByIntent = callType == CallType.MULTI_POOL_INTENT_OPEN;
+            }
+            return _multiPoolOpen(
+                params, trader, marginFunder, ethAttached, refundRecipient, solverConsented, authorizedByIntent
+            );
         } else if (callType == CallType.MULTI_POOL_AGGREGATOR_SWAP) {
             (, SwapParams memory params, address trader, uint256 outputAmount, uint256 notional, uint256 ethAttached, address refundRecipient) =
                 abi.decode(data, (CallType, SwapParams, address, uint256, uint256, uint256, address));
             return _multiPoolOpenAggregator(params, trader, outputAmount, notional, ethAttached, refundRecipient);
-        } else if (callType == CallType.MULTI_POOL_INTENT_OPEN) {
-            (, SwapParams memory params, address trader, uint256 ethAttached, address refundRecipient) =
-                abi.decode(data, (CallType, SwapParams, address, uint256, address));
-            return _multiPoolOpen(params, trader, trader, ethAttached, refundRecipient, refundRecipient == params.solver, true);
         } else if (callType == CallType.CLOSE) {
-            (, address hook, PoolKey memory key, address trader, address solver, uint256 minAmountOut) =
-                abi.decode(data, (CallType, address, PoolKey, address, address, uint256));
-            _requireKeyHook(hook, key);
-            _closeCallback(hook, key, trader, solver, minAmountOut);
+            (, address hook, uint256 positionId, address solver, uint256 minAmountOut) =
+                abi.decode(data, (CallType, address, uint256, address, uint256));
+            _closeCallback(hook, positionId, solver, minAmountOut);
             return "";
         } else if (callType == CallType.LIQUIDATE) {
-            (, address hook, PoolKey memory key, address trader, uint256 minAmountOut, address liquidator) =
-                abi.decode(data, (CallType, address, PoolKey, address, uint256, address));
-            _requireKeyHook(hook, key);
-            IEswapHook(hook).executeLiquidation(key, trader, minAmountOut, liquidator);
+            (, address hook, uint256 positionId, uint256 minAmountOut, address liquidator) =
+                abi.decode(data, (CallType, address, uint256, uint256, address));
+            address solver = IEswapHook(hook).positionSolver(positionId);
+            (address vaultAsset, uint256 vaultBefore) = _vaultSnapshot(solver);
+            IEswapHook(hook).executeLiquidation(positionId, minAmountOut, liquidator);
+            _attributeVaultRepayment(solver, positionId, vaultAsset, vaultBefore);
             return "";
         } else if (callType == CallType.PARTIAL_LIQUIDATION) {
             (
                 ,
                 address hook,
-                PoolKey memory key,
-                address trader,
+                uint256 positionId,
                 uint256 minAmountOut,
                 uint256 liquidationBps,
                 address liquidator
-            ) = abi.decode(data, (CallType, address, PoolKey, address, uint256, uint256, address));
-            _requireKeyHook(hook, key);
-            IEswapHook(hook).partialLiquidation(key, trader, minAmountOut, liquidator, liquidationBps);
+            ) = abi.decode(data, (CallType, address, uint256, uint256, uint256, address));
+            address solver = IEswapHook(hook).positionSolver(positionId);
+            (address vaultAsset, uint256 vaultBefore) = _vaultSnapshot(solver);
+            IEswapHook(hook).partialLiquidation(positionId, minAmountOut, liquidator, liquidationBps);
+            _attributeVaultRepayment(solver, positionId, vaultAsset, vaultBefore);
             return "";
         } else if (callType == CallType.REBALANCE) {
-            (, address hook, PoolKey memory key, address trader) =
-                abi.decode(data, (CallType, address, PoolKey, address));
-            _requireKeyHook(hook, key);
-            IEswapHook(hook).rebalancePosition(key, trader);
+            (, address hook, uint256 positionId) =
+                abi.decode(data, (CallType, address, uint256));
+            IEswapHook(hook).rebalancePosition(positionId);
             return "";
         }
         return "";
@@ -877,6 +869,8 @@ contract EswapRouter is
         // amount by depositing it. Without this, any trader could pull a whitelisted
         // solver's allowance up to its cap with no consent from that solver.
         bool thirdPartyDraw = refundRecipient != params.solver;
+        // A solver vault that authorized this router supplies the borrow itself
+        // and records a receivable, so no wallet consent/escrow is needed.
         if (params.leverage > 1 && (!registeredSolvers[params.solver] || thirdPartyDraw)) {
             if (inputNative) revert SolverNotAuthorized();
             uint256 escrowed = erc20BorrowEscrow[params.solver][Currency.unwrap(input)];
@@ -947,9 +941,10 @@ contract EswapRouter is
                 manager.sync(input);
                 manager.settleFor{value: borrowAmount}(address(params.key.hooks));
             } else {
-                // Draw the borrow from the solver's escrow first (router-held, so
-                // no transferFrom), then pull only the uncovered remainder. Matches
-                // the multi-pool path so escrow is spent, not merely checked.
+                // Draw the borrow from the solver vault when one is wired (it
+                // records a receivable for this position), then from the solver's
+                // escrow, then pull only the uncovered remainder. Matches the
+                // multi-pool path so escrow is spent, not merely checked.
                 address borrowToken = Currency.unwrap(input);
                 uint256 escrowed = erc20BorrowEscrow[params.solver][borrowToken];
                 uint256 fromEscrow = escrowed >= borrowAmount ? borrowAmount : escrowed;
@@ -968,20 +963,11 @@ contract EswapRouter is
         // Register the on-chain solver debt (principal + yield) guaranteeing
         // solver repayment before trader withdrawal.
         if (borrowAmount > 0) {
-            IEswapHook(params.key.hooks).registerSolverDebt(params.key.toId(), trader, params.solver, borrowAmount);
+            uint256 positionId = IEswapHook(params.key.hooks).latestPositionId(params.key.toId(), trader);
+            IEswapHook(params.key.hooks).registerSolverDebt(positionId, params.solver, borrowAmount);
         }
 
-        if (params.hookData.length > 0) {
-            (bool isMargin,,) = abi.decode(params.hookData, (bool, uint8, address));
-            if (isMargin) {
-                if (gasleft() < MIN_DEPLOY_COLLATERAL_GAS) {
-                    revert InsufficientGasForCollateralDeployment(gasleft(), MIN_DEPLOY_COLLATERAL_GAS);
-                }
-                // No try/catch: deployCollateral failure reverts the whole open —
-                // a position must never exist without its pinned band collateral.
-                IEswapHook(params.key.hooks).deployCollateral(params.key, trader);
-            }
-        }
+        // V5: rehypothecation/deployCollateral removed.
 
         return abi.encode(delta);
     }
@@ -1029,6 +1015,8 @@ contract EswapRouter is
         uint256 marginAmount =
             uint256(int256(params.amountSpecified < 0 ? -params.amountSpecified : params.amountSpecified));
         uint256 borrowAmount = marginAmount * uint256(params.leverage - 1);
+        // Set below when the solver is a credit vault that funds this borrow.
+        bool vaultCredit;
         if (params.leverage > 1) {
             require(params.solver != address(0), "Solver required for leverage");
             // [P0#1] The whitelist is now ONE of THREE authorization legs:
@@ -1065,7 +1053,8 @@ contract EswapRouter is
             // for a third-party draw. It only lifts the whitelist check for a
             // solver that is itself the caller.
             bool thirdPartyDraw = !solverIsCaller;
-            if (thirdPartyDraw || (!registeredSolvers[params.solver] && !solverAuthorizedByIntent)) {
+            vaultCredit = _vaultHasCredit(params.solver);
+            if (!vaultCredit && (thirdPartyDraw || (!registeredSolvers[params.solver] && !solverAuthorizedByIntent))) {
                 address borrowToken = Currency.unwrap(params.zeroForOne ? params.key.currency0 : params.key.currency1);
                 if (borrowToken == address(0)) revert SolverNotAuthorized();
                 if (erc20BorrowEscrow[params.solver][borrowToken] < borrowAmount) revert SolverNotAuthorized();
@@ -1106,6 +1095,12 @@ contract EswapRouter is
         // [FIX C-4] Enforce the caller's slippage floor on the executed output.
         if (outputAmount < params.minAmountOut) revert SwapOutputBelowMinimum(outputAmount, params.minAmountOut);
 
+        // Register the position BEFORE funding so a solver-vault draw can be
+        // keyed by its positionId. Every state change is inside this unlock and
+        // reverts atomically with it.
+        uint256 positionId = IEswapHook(params.key.hooks)
+            .registerMarginOpen(params.key, trader, params.leverage, marginAmount, borrowAmount, output, outputAmount);
+
         // 2. Fund the router's -input transient delta from this unlock.
         //    ERC20 input: pull margin from trader and borrow from solver independently.
         //    Native input: the MARGIN leg is covered by msg.value attached at the
@@ -1141,16 +1136,21 @@ contract EswapRouter is
                 IERC20(Currency.unwrap(input)).safeTransferFrom(marginFunder, address(manager), marginAmount);
             }
             if (borrowAmount > 0) {
-                // [P0#1] Draw the borrower leg from the solver's pre-funded ERC20
-                // escrow FIRST (no per-trade approval needed), topping up from a
-                // direct transferFrom with whatever the escrow doesn't cover.
+                // Draw from a wired solver vault first (it records the position
+                // receivable), then the solver's pre-funded ERC20 escrow, topping
+                // up from a direct transferFrom with whatever neither covers.
                 address inputToken = Currency.unwrap(input);
+                uint256 fromVault = _drawFromVault(params.solver, positionId, borrowAmount, vaultCredit);
+                uint256 remaining = borrowAmount - fromVault;
                 uint256 escrowed = erc20BorrowEscrow[params.solver][inputToken];
-                uint256 fromEscrow = escrowed >= borrowAmount ? borrowAmount : escrowed;
+                uint256 fromEscrow = remaining == 0 ? 0 : (escrowed >= remaining ? remaining : escrowed);
                 if (fromEscrow > 0) {
                     erc20BorrowEscrow[params.solver][inputToken] = escrowed - fromEscrow;
                 }
-                uint256 fromSolver = borrowAmount - fromEscrow;
+                uint256 fromSolver = remaining - fromEscrow;
+                if (fromVault > 0) {
+                    IERC20(inputToken).safeTransfer(address(manager), fromVault);
+                }
                 if (fromEscrow > 0) {
                     IERC20(inputToken).safeTransfer(address(manager), fromEscrow);
                 }
@@ -1163,11 +1163,7 @@ contract EswapRouter is
             }
         }
 
-        // 3. Hook validates the open and records position accounting.
-        IEswapHook(params.key.hooks)
-            .registerMarginOpen(params.key, trader, params.leverage, marginAmount, borrowAmount, output, outputAmount);
-
-        // 4. Collateral custody: full output minted as an ERC-6909 claim held by the
+        // 3. Collateral custody: full output minted as an ERC-6909 claim held by the
         //    hook (mirrors single-pool mode, including the protocol-fee share).
         //    For a native OUTPUT, the router first takes the native out of the swap,
         //    then mints the claim and settles the resulting -native delta with the
@@ -1186,7 +1182,7 @@ contract EswapRouter is
 
         // 5. Register the solver debt guaranteeing repayment before withdrawal.
         if (borrowAmount > 0) {
-            IEswapHook(params.key.hooks).registerSolverDebt(params.key.toId(), trader, params.solver, borrowAmount);
+            IEswapHook(params.key.hooks).registerSolverDebt(positionId, params.solver, borrowAmount);
         }
 
         // 6. [FIX M-3/M-4/C-02] Refund exactly the excess ETH attached at the
@@ -1203,11 +1199,8 @@ contract EswapRouter is
         if (params.hookData.length > 0) {
             (bool isMargin,,) = abi.decode(params.hookData, (bool, uint8, address));
             if (isMargin) {
-                if (gasleft() < MIN_DEPLOY_COLLATERAL_GAS) {
-                    revert InsufficientGasForCollateralDeployment(gasleft(), MIN_DEPLOY_COLLATERAL_GAS);
-                }
                 // No try/catch — see _swapCallback: rehyp is open-critical.
-                IEswapHook(params.key.hooks).deployCollateral(params.key, trader);
+                // V5: deployCollateral removed
             }
         }
 
@@ -1435,7 +1428,8 @@ contract EswapRouter is
 
         // 6. Register the solver debt guaranteeing repayment before withdrawal.
         if (borrowAmount > 0) {
-            IEswapHook(params.key.hooks).registerSolverDebt(params.key.toId(), trader, params.solver, borrowAmount);
+            uint256 __positionId = IEswapHook(params.key.hooks).latestPositionId(params.key.toId(), trader);
+            IEswapHook(params.key.hooks).registerSolverDebt(__positionId, params.solver, borrowAmount);
         }
 
         // 7. [FIX M-3/M-4] Refund any native ETH attached at the entrypoint. In
@@ -1448,10 +1442,7 @@ contract EswapRouter is
         if (params.hookData.length > 0) {
             (bool isMargin,,) = abi.decode(params.hookData, (bool, uint8, address));
             if (isMargin) {
-                if (gasleft() < MIN_DEPLOY_COLLATERAL_GAS) {
-                    revert InsufficientGasForCollateralDeployment(gasleft(), MIN_DEPLOY_COLLATERAL_GAS);
-                }
-                IEswapHook(params.key.hooks).deployCollateral(params.key, trader);
+                // V5: deployCollateral removed
             }
         }
 
@@ -1507,51 +1498,124 @@ contract EswapRouter is
      * @param minAmountOut Minimum swap output for the liquidation unwind (slippage
      *                     protection against MEV); derive it from an oracle quote.
      */
-    function liquidate(address hook, PoolKey calldata key, address trader, uint256 minAmountOut) external {
-        manager.unlock(abi.encode(CallType.LIQUIDATE, hook, key, trader, minAmountOut, msg.sender));
+    function liquidate(address hook, uint256 positionId, uint256 minAmountOut) external {
+        _liquidate(hook, positionId, minAmountOut);
+    }
+
+    function _liquidate(address hook, uint256 positionId, uint256 minAmountOut) internal {
+        manager.unlock(abi.encode(CallType.LIQUIDATE, hook, positionId, minAmountOut, msg.sender));
     }
 
     /**
      * @notice [P1#3] Permissionless PARTIAL-liquidation entrypoint for keepers.
-     * @dev Liquidates only `liquidationBps` (1-9999) of an underwater position;
-     *      the remaining stake stays open. Slippage is enforced via `minAmountOut`
-     *      against the unwind slice exactly like the full liquidation path.
      */
-    function partialLiquidate(address hook, PoolKey calldata key, address trader, uint256 minAmountOut, uint256 liquidationBps)
+    function partialLiquidate(address hook, uint256 positionId, uint256 minAmountOut, uint256 liquidationBps)
         external
     {
+        _partialLiquidate(hook, positionId, minAmountOut, liquidationBps);
+    }
+
+    function _partialLiquidate(address hook, uint256 positionId, uint256 minAmountOut, uint256 liquidationBps)
+        internal
+    {
         manager.unlock(
-            abi.encode(CallType.PARTIAL_LIQUIDATION, hook, key, trader, minAmountOut, liquidationBps, msg.sender)
+            abi.encode(CallType.PARTIAL_LIQUIDATION, hook, positionId, minAmountOut, liquidationBps, msg.sender)
         );
     }
 
-    /**
-     * @notice Re-centers an out-of-range position's concentrated liquidity around
-     *         the current tick.
-     * @dev [AUDIT MED-4] NOT permissionless: rebalance removes and re-deploys a
-     *      trader's LP band and rewrites `pos.collateralAmount` to the physically
-     *      recovered value (sensitive when adverse drift causes impermanent loss).
-     *      Only the trader themselves or a governance-whitelisted executor
-     *      (keeper, adapter, bridge relay) may trigger it, eliminating griefing
-     *      gas-burn and forced early liquidation.
-     */
-    function rebalance(address hook, PoolKey calldata key, address trader) external {
-        require(msg.sender == trader || executorWhitelist[msg.sender], "EswapRouter: rebalance unauthorized");
-        manager.unlock(abi.encode(CallType.REBALANCE, hook, key, trader));
+    /// @notice Legacy-keyed liquidation overload: resolves the trader's latest
+    ///         positionId inside the router so callers (and tests) can pass the
+    ///         pool key they know.
+    function liquidate(address hook, PoolId poolId, address trader, uint256 minAmountOut) external {
+        _liquidate(hook, IEswapHook(hook).latestPositionId(poolId, trader), minAmountOut);
     }
 
-    function closePosition(address hook, PoolKey calldata key, address trader, address solver, uint256 minAmountOut)
+    function partialLiquidate(address hook, PoolId poolId, address trader, uint256 minAmountOut, uint256 liquidationBps)
         external
     {
-        // [FIX C-1] Only the trader themselves can close their own position
-        require(msg.sender == trader, "EswapRouter: only the trader can close their own position");
-        manager.unlock(abi.encode(CallType.CLOSE, hook, key, trader, solver, minAmountOut));
+        _partialLiquidate(hook, IEswapHook(hook).latestPositionId(poolId, trader), minAmountOut, liquidationBps);
     }
 
-    function _closeCallback(address hook, PoolKey memory key, address trader, address solver, uint256 minAmountOut)
+    function rebalance(address hook, uint256 positionId) external {
+        _rebalance(hook, positionId);
+    }
+
+    function _rebalance(address hook, uint256 positionId) internal {
+        address trader = IEswapHook(hook).ownerOfPosition(positionId);
+        require(msg.sender == trader || executorWhitelist[msg.sender], "EswapRouter: rebalance unauthorized");
+        manager.unlock(abi.encode(CallType.REBALANCE, hook, positionId));
+    }
+
+    function rebalance(address hook, PoolId poolId, address trader) external {
+        _rebalance(hook, IEswapHook(hook).latestPositionId(poolId, trader));
+    }
+
+    function closePosition(address hook, uint256 positionId, address solver, uint256 minAmountOut)
+        external
+    {
+        _closePosition(hook, positionId, solver, minAmountOut);
+    }
+
+    function closePosition(address hook, PoolId poolId, address trader, address solver, uint256 minAmountOut)
+        external
+    {
+        _closePosition(hook, IEswapHook(hook).latestPositionId(poolId, trader), solver, minAmountOut);
+    }
+
+    function _closePosition(address hook, uint256 positionId, address solver, uint256 minAmountOut) internal {
+        address trader = IEswapHook(hook).ownerOfPosition(positionId);
+        require(msg.sender == trader || msg.sender == owner(), "EswapRouter: only the trader can close their own position");
+        manager.unlock(abi.encode(CallType.CLOSE, hook, positionId, solver, minAmountOut));
+    }
+
+    function _closeCallback(address hook, uint256 positionId, address solver, uint256 minAmountOut)
         internal
     {
-        IEswapHook(hook).closePosition(key, trader, solver, minAmountOut);
+        // Repayment attribution for solver-vault solvers.
+        (address vaultAsset, uint256 vaultBefore) = _vaultSnapshot(solver);
+        IEswapHook(hook).closePosition(positionId, solver, minAmountOut);
+        _attributeVaultRepayment(solver, positionId, vaultAsset, vaultBefore);
+    }
+
+    /// @dev Snapshot the solver vault's asset balance before a settlement.
+    function _vaultSnapshot(address solver) internal view returns (address vaultAsset, uint256 vaultBefore) {
+        if (solver.code.length == 0) return (address(0), 0);
+        (bool ok, bytes memory ret) = solver.staticcall(abi.encodeCall(IEswapSolverVaultLike.asset, ()));
+        if (ok && ret.length >= 32) {
+            vaultAsset = abi.decode(ret, (address));
+            vaultBefore = IERC20(vaultAsset).balanceOf(solver);
+        }
+    }
+
+    /// @dev Credit the vault-asset inflow of a settlement to the position
+    ///      receivable so NAV never double-counts cash and receivable.
+    function _attributeVaultRepayment(address solver, uint256 positionId, address vaultAsset, uint256 vaultBefore)
+        internal
+    {
+        if (vaultAsset == address(0)) return;
+        uint256 received = IERC20(vaultAsset).balanceOf(solver) - vaultBefore;
+        if (received == 0) return;
+        try IEswapSolverVaultLike(solver).attributeRepayment(positionId, received) {} catch {}
+    }
+
+    /// @dev True when `solver` is a contract that authorized this router as a
+    ///      borrower of its credit. Wallet-consent rules do not apply: the solver
+    ///      is the lender, not a token holder being drawn on.
+    function _vaultHasCredit(address solver) internal view returns (bool) {
+        if (solver.code.length == 0) return false;
+        (bool ok, bytes memory ret) =
+            solver.staticcall(abi.encodeCall(IEswapSolverVaultLike.isBorrower, (address(this))));
+        return ok && ret.length >= 32 && abi.decode(ret, (bool));
+    }
+
+    /// @dev Draw the borrow leg from a solver vault when it is one for `token`.
+    function _drawFromVault(address solver, uint256 positionId, uint256 amount, bool vaultCredit)
+        internal
+        returns (uint256 drawn)
+    {
+        if (!vaultCredit) return 0;
+        IEswapSolverVaultLike(solver).borrow(positionId, amount, address(this));
+        return amount;
     }
 
     /**

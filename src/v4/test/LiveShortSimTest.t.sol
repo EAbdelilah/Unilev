@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {Test} from "forge-std/Test.sol";
 import {EswapMarginHook} from "../EswapMarginHook.sol";
@@ -90,7 +91,7 @@ contract LiveShortSimTest is Test {
         }
         vm.stopPrank();
 
-        (,,, uint8 lev, bool isLong,,,,) = EswapMarginHookLogic(payable(LIVE_HOOK)).positions(nativePoolId, trader);
+        (,,, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(LIVE_HOOK, nativePoolId, trader);
         // Stale-deployment state: nothing recorded. The native ETH/USDC code path
         // is proven green on the working tree by LiveShortOpenTest.
         emit log_named_uint("live-recorded leverage (expected 0 until redeploy)", uint256(lev));

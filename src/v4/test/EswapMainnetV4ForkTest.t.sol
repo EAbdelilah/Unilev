@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {Test, console2} from "forge-std/Test.sol";
 import {EswapMarginHook} from "../EswapMarginHook.sol";
@@ -323,7 +324,7 @@ minAmountOut: 0
             int24 tl,
             int24 tu,
             uint128 liq
-        ) = hook.positions(hookLocalKey.toId(), trader);
+        ) = V5LegacyCompat.positions(address(hook), hookLocalKey.toId(), trader);
         assertEq(posTrader, trader, "position recorded");
         assertGt(collateral, 0, "collateral recorded");
         assertEq(borrowed, margin, "borrow registered (leverage 2 -> margin-sized loan)");
@@ -338,9 +339,9 @@ minAmountOut: 0
         // 3. Clean close on the live singleton (revert-free == fully netted).
         uint256 traderBefore = RealIERC20(quote).balanceOf(trader);
         vm.prank(trader);
-        router.closePosition(address(hook), hookLocalKey, trader, solver, 0);
+        V5LegacyCompat.routerClosePosition(address(router), address(hook), hookLocalKey, trader, solver, 0);
 
-        (address cleared, uint256 collAfter,,,,,,, uint128 liqAfter) = hook.positions(hookLocalKey.toId(), trader);
+        (address cleared, uint256 collAfter,,,,,,, uint128 liqAfter) = V5LegacyCompat.positions(address(hook), hookLocalKey.toId(), trader);
         assertEq(cleared, address(0), "position cleared");
         assertEq(collAfter, 0, "collateral cleared");
         assertEq(liqAfter, 0, "LP stake closed");

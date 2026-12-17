@@ -212,9 +212,12 @@ contract EswapOpenInterestCapsTest is BaseV4Test {
         assertFalse(fits);
         assertEq(reason, "OPEN_INTEREST_CAP");
 
+        // V5: multiple positions per (pool, trader) are allowed, so an already
+        // open position no longer short-circuits the quote; the saturated
+        // aggregate OI cap is what blocks this order.
         (fits, reason) = hook.quoteOpenFit(key, traderA, key.currency0, 2, 1 ether, 1 ether);
         assertFalse(fits);
-        assertEq(reason, "POSITION_ALREADY_OPEN");
+        assertEq(reason, "OPEN_INTEREST_CAP");
 
         (fits, reason) = hook.quoteOpenFit(key, traderB, key.currency0, 25, 1 ether, 24 ether);
         assertFalse(fits);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test, PriceFeedMock, ERC20Mock} from "./BaseV4Test.t.sol";
 import {PoolManagerCallbackMock} from "./mocks/PoolManagerMock.sol";
@@ -134,7 +135,7 @@ contract EswapEmergencyPauseTest is BaseV4Test {
                 minAmountOut: 0
             })
         );
-        (, uint256 collateral,,,,,,,) = hook.positions(key.toId(), trader);
+        (, uint256 collateral,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertGt(collateral, 0, "pause auto-expired at the original deadline despite the re-toggle");
     }
 
@@ -174,7 +175,7 @@ contract EswapEmergencyPauseTest is BaseV4Test {
             })
         );
 
-        (, uint256 collateral,,,,,,,) = hook.positions(key.toId(), trader);
+        (, uint256 collateral,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertGt(collateral, 0, "position opened after unpause");
     }
 }

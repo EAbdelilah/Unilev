@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test, PriceFeedMock, ERC20Mock} from "./BaseV4Test.t.sol";
 import {PoolManagerCallbackMock} from "./mocks/PoolManagerMock.sol";
@@ -84,7 +85,7 @@ contract EswapMaxLeverageForPoolTest is BaseV4Test {
 
         _openShort(6); // 6x > default 5, allowed only because of the override
         (address trader, uint256 collateral, uint256 borrowed, uint8 lev, bool isLong,,,,) =
-            hook.positions(key.toId(), address(this));
+            V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertEq(lev, 6);
         assertEq(trader, address(this));
         assertEq(isLong, false);
@@ -207,7 +208,7 @@ contract EswapMaxLeverageForPoolTest is BaseV4Test {
             int24 tickLower,
             int24 tickUpper,
             uint128 liquidity
-        ) = hook.positions(key.toId(), address(this));
+        ) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         return (trader, collateral, borrowed, lev, isLong, liqSqrt, tickLower, tickUpper, liquidity);
     }
 }

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test, PriceFeedMock, ERC20Mock} from "./BaseV4Test.t.sol";
 import {PoolManagerCallbackMock} from "./mocks/PoolManagerMock.sol";
 import {EswapMarginHook} from "../EswapMarginHook.sol";
 import {EswapMarginHookLogic} from "../EswapMarginHookLogic.sol";
 import {EswapRouter} from "../EswapRouter.sol";
+import {EswapRouterExt} from "../EswapRouterExt.sol";
 import {PoolKey} from "../types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "../types/PoolId.sol";
 import {Currency} from "../types/Currency.sol";
@@ -46,6 +48,8 @@ contract EswapIntentSolverTest is BaseV4Test {
 
         router = new EswapRouter(manager);
         router.setTrustedHook(address(hook));
+        EswapRouterExt ext = new EswapRouterExt(IPoolManager(address(manager)), address(router));
+        router.setRouterExt(address(ext));
 
         key = PoolKey({
             currency0: Currency.wrap(address(token0)),
@@ -138,13 +142,13 @@ contract EswapIntentSolverTest is BaseV4Test {
         router.swapWithIntent(_params(intent), trader, intent, sig);
 
         (address posTrader, uint256 collateral, uint256 borrowed, uint8 posLeverage,,,,, uint128 liquidity) =
-            hook.positions(key.toId(), trader);
+            V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertEq(posTrader, trader, "position credited to the signing trader");
         assertEq(posLeverage, 5);
         assertEq(borrowed, 40 ether);
         assertEq(collateral, (48 ether * 9990) / 10000); // 0.1% protocol fee
-        assertGt(liquidity, 0, "collateral rehypothecation deployed");
-        assertEq(hook.positionSolver(key.toId(), trader), solver, "signed solver recorded");
+        assertEq(liquidity, 0, "V5: no rehypothecation band deployed");
+        assertEq(V5LegacyCompat.positionSolver(address(hook), key.toId(), trader), solver, "signed solver recorded");
     }
 
     function test_IntentSolver_WhitelistedSolver_StillAuthorizesViaIntent() public {
@@ -167,7 +171,7 @@ contract EswapIntentSolverTest is BaseV4Test {
         vm.prank(relayer);
         router.swapWithIntent(_params(intent), trader, intent, sig);
 
-        (address posTrader,,,,,,,,) = hook.positions(key.toId(), trader);
+        (address posTrader,,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertEq(posTrader, trader);
     }
 
@@ -269,9 +273,9 @@ contract EswapIntentSolverTest is BaseV4Test {
         // The whole borrow leg (40 ether) came from escrow; nothing drawn from
         // the solver's wallet balance beyond escrow.
         assertEq(router.erc20BorrowEscrow(solver, address(token0)), 0, "escrow fully consumed for borrow leg");
-        (,, uint256 borrowed,,,,,,) = hook.positions(key.toId(), trader);
+        (,, uint256 borrowed,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertEq(borrowed, 40 ether);
-        assertEq(hook.positionSolver(key.toId(), trader), solver);
+        assertEq(V5LegacyCompat.positionSolver(address(hook), key.toId(), trader), solver);
     }
 
     function test_Intentsolver_Erc20Escrow_TopUpFromTransferFrom() public {
@@ -375,16 +379,16 @@ contract EswapIntentSolverTest is BaseV4Test {
         router.swapMultiPoolForSolverFunded(_cowParams(), trader, solver);
 
         (address posTrader, uint256 collateral, uint256 borrowed, uint8 posLeverage,,,,, uint128 liquidity) =
-            hook.positions(key.toId(), trader);
+            V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertEq(posTrader, trader, "position credited to the CoW order owner");
         assertEq(posLeverage, 5);
         assertEq(borrowed, 40 ether, "full notional borrowed from the bond");
         assertEq(collateral, (48 ether * 9990) / 10000);
-        assertGt(liquidity, 0, "collateral rehypothecation deployed");
+        assertEq(liquidity, 0, "V5: no rehypothecation band deployed");
 
         // The solver is recorded as the position's solver, which is what routes
         // the rehypothecation yield to them on close/liquidation.
-        assertEq(hook.positionSolver(key.toId(), trader), solver, "bonded solver recorded for yield routing");
+        assertEq(V5LegacyCompat.positionSolver(address(hook), key.toId(), trader), solver, "bonded solver recorded for yield routing");
 
         // The borrow leg was drawn entirely from the already-escrowed tokens, so
         // the ONLY fill-time `transferFrom` was the 10 ether margin. Walk the
@@ -394,10 +398,9 @@ contract EswapIntentSolverTest is BaseV4Test {
         assertEq(token0.balanceOf(solver), 50 ether, "notional not re-pulled from the wallet at fill time");
     }
 
-    function test_CowSolverFunded_WhitelistedSolverCaller_StillWorksWithoutEscrow() public {
-        // Regression: the legacy governance-whitelist leg is unchanged when the
-        // registered solver is the initiator. H-01 only blocks THIRD PARTIES from
-        // drawing a registered solver's wallet without an escrow bond.
+    function test_CowSolverFunded_WhitelistedSolver_CannotCreditOtherTrader() public {
+        // [AUDIT N-05] A governance-whitelisted solver is not a settlement contract:
+        // it may fund its own position but may not open one for a different trader.
         router.setSolverWhitelist(solver, true);
 
         vm.startPrank(solver);
@@ -405,11 +408,10 @@ contract EswapIntentSolverTest is BaseV4Test {
         vm.stopPrank();
 
         _mockFill();
+        EswapRouter.SwapParams memory p = _cowParams();
         vm.prank(solver);
-        router.swapMultiPoolForSolverFunded(_cowParams(), trader, solver);
-
-        (,, uint256 borrowed,,,,,,) = hook.positions(key.toId(), trader);
-        assertEq(borrowed, 40 ether);
+        vm.expectRevert(EswapRouter.ExecutorUnauthorized.selector);
+        router.swapMultiPoolForSolverFunded(p, trader, solver);
     }
 
     function test_CowSolverFunded_WhitelistedSolver_ThirdPartyNoEscrow_Reverts() public {
@@ -526,7 +528,7 @@ contract EswapIntentSolverTest is BaseV4Test {
         vm.prank(relayer);
         router.swapWithIntent(_params(intent), trader, intent, sig);
 
-        (address posTrader,,,,,,,,) = hook.positions(key.toId(), trader);
+        (address posTrader,,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertEq(posTrader, trader);
     }
 

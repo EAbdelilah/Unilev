@@ -32,7 +32,7 @@ interface IOwnable2Step {
 ///      `withdrawInsuranceFund`, `sweepResidue`, `setConfig` (treasury,
 ///      `reserveFactor` up to 100 bps, `defaultMaxLeverage` 2-20),
 ///      `setAddressProtocolFee`, `setRouterAndMinCollateralUsd`,
-///      `repayBadDebt`, `setInsuranceCoverageBps`, `insuranceStake`/`Unstake`.
+///      `repayBadDebt`, `setInsuranceCoverageBps`.
 ///      The router surface is the distribution one: solver / aggregator /
 ///      executor / settlement whitelists and `setSolverNotionalCap`.
 ///

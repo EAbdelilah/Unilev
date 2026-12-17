@@ -116,36 +116,37 @@
           "internalType": "address"
         },
         {
-          "name": "key",
-          "type": "tuple",
-          "internalType": "struct PoolKey",
-          "components": [
-            {
-              "name": "currency0",
-              "type": "address",
-              "internalType": "Currency"
-            },
-            {
-              "name": "currency1",
-              "type": "address",
-              "internalType": "Currency"
-            },
-            {
-              "name": "fee",
-              "type": "uint24",
-              "internalType": "uint24"
-            },
-            {
-              "name": "tickSpacing",
-              "type": "int24",
-              "internalType": "int24"
-            },
-            {
-              "name": "hooks",
-              "type": "address",
-              "internalType": "address"
-            }
-          ]
+          "name": "positionId",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "solver",
+          "type": "address",
+          "internalType": "address"
+        },
+        {
+          "name": "minAmountOut",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "closePosition",
+      "inputs": [
+        {
+          "name": "hook",
+          "type": "address",
+          "internalType": "address"
+        },
+        {
+          "name": "poolId",
+          "type": "bytes32",
+          "internalType": "PoolId"
         },
         {
           "name": "trader",
@@ -418,36 +419,32 @@
           "internalType": "address"
         },
         {
-          "name": "key",
-          "type": "tuple",
-          "internalType": "struct PoolKey",
-          "components": [
-            {
-              "name": "currency0",
-              "type": "address",
-              "internalType": "Currency"
-            },
-            {
-              "name": "currency1",
-              "type": "address",
-              "internalType": "Currency"
-            },
-            {
-              "name": "fee",
-              "type": "uint24",
-              "internalType": "uint24"
-            },
-            {
-              "name": "tickSpacing",
-              "type": "int24",
-              "internalType": "int24"
-            },
-            {
-              "name": "hooks",
-              "type": "address",
-              "internalType": "address"
-            }
-          ]
+          "name": "positionId",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "minAmountOut",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "liquidate",
+      "inputs": [
+        {
+          "name": "hook",
+          "type": "address",
+          "internalType": "address"
+        },
+        {
+          "name": "poolId",
+          "type": "bytes32",
+          "internalType": "PoolId"
         },
         {
           "name": "trader",
@@ -518,36 +515,37 @@
           "internalType": "address"
         },
         {
-          "name": "key",
-          "type": "tuple",
-          "internalType": "struct PoolKey",
-          "components": [
-            {
-              "name": "currency0",
-              "type": "address",
-              "internalType": "Currency"
-            },
-            {
-              "name": "currency1",
-              "type": "address",
-              "internalType": "Currency"
-            },
-            {
-              "name": "fee",
-              "type": "uint24",
-              "internalType": "uint24"
-            },
-            {
-              "name": "tickSpacing",
-              "type": "int24",
-              "internalType": "int24"
-            },
-            {
-              "name": "hooks",
-              "type": "address",
-              "internalType": "address"
-            }
-          ]
+          "name": "positionId",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "minAmountOut",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "liquidationBps",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "partialLiquidate",
+      "inputs": [
+        {
+          "name": "hook",
+          "type": "address",
+          "internalType": "address"
+        },
+        {
+          "name": "poolId",
+          "type": "bytes32",
+          "internalType": "PoolId"
         },
         {
           "name": "trader",
@@ -652,36 +650,27 @@
           "internalType": "address"
         },
         {
-          "name": "key",
-          "type": "tuple",
-          "internalType": "struct PoolKey",
-          "components": [
-            {
-              "name": "currency0",
-              "type": "address",
-              "internalType": "Currency"
-            },
-            {
-              "name": "currency1",
-              "type": "address",
-              "internalType": "Currency"
-            },
-            {
-              "name": "fee",
-              "type": "uint24",
-              "internalType": "uint24"
-            },
-            {
-              "name": "tickSpacing",
-              "type": "int24",
-              "internalType": "int24"
-            },
-            {
-              "name": "hooks",
-              "type": "address",
-              "internalType": "address"
-            }
-          ]
+          "name": "positionId",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "rebalance",
+      "inputs": [
+        {
+          "name": "hook",
+          "type": "address",
+          "internalType": "address"
+        },
+        {
+          "name": "poolId",
+          "type": "bytes32",
+          "internalType": "PoolId"
         },
         {
           "name": "trader",
@@ -829,6 +818,19 @@
           "name": "approved",
           "type": "bool",
           "internalType": "bool"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "setTrustedHook",
+      "inputs": [
+        {
+          "name": "hook",
+          "type": "address",
+          "internalType": "address"
         }
       ],
       "outputs": [],
@@ -1851,6 +1853,19 @@
     },
     {
       "type": "function",
+      "name": "trustedHook",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "address",
+          "internalType": "address"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
       "name": "unlockCallback",
       "inputs": [
         {
@@ -2134,6 +2149,19 @@
       "anonymous": false
     },
     {
+      "type": "event",
+      "name": "TrustedHookSet",
+      "inputs": [
+        {
+          "name": "hook",
+          "type": "address",
+          "indexed": true,
+          "internalType": "address"
+        }
+      ],
+      "anonymous": false
+    },
+    {
       "type": "error",
       "name": "AggregatorFillFailed",
       "inputs": []
@@ -2301,6 +2329,11 @@
     },
     {
       "type": "error",
+      "name": "InvalidAmount",
+      "inputs": []
+    },
+    {
+      "type": "error",
       "name": "InvalidIntentSignature",
       "inputs": []
     },
@@ -2333,6 +2366,16 @@
     },
     {
       "type": "error",
+      "name": "RouterExtAlreadySet",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "RouterExtZero",
+      "inputs": []
+    },
+    {
+      "type": "error",
       "name": "SafeERC20FailedOperation",
       "inputs": [
         {
@@ -2345,6 +2388,16 @@
     {
       "type": "error",
       "name": "SolverNotAuthorized",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "StandardPoolKeyMismatch",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "StandardPoolMustBeHookless",
       "inputs": []
     },
     {
@@ -2362,6 +2415,16 @@
           "internalType": "uint256"
         }
       ]
+    },
+    {
+      "type": "error",
+      "name": "TrustedHookAlreadySet",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "TrustedHookZero",
+      "inputs": []
     }
   ]
 }

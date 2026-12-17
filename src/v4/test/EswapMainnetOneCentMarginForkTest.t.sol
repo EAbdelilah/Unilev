@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import "forge-std/Test.sol";
 import {EswapMarginHook} from "../EswapMarginHook.sol";
@@ -146,7 +147,7 @@ contract EswapMainnetOneCentMarginForkTest is Test {
 
         _openPosition(ONE_CENT);
 
-        (, uint256 collateral, uint256 borrowed, uint8 leverage, bool isLong,,,,) = hook.positions(key.toId(), trader);
+        (, uint256 collateral, uint256 borrowed, uint8 leverage, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertEq(leverage, 1, "leverage not recorded");
         assertTrue(isLong, "expected a LONG WETH position");
         assertEq(borrowed, 0, "1x must not borrow");
@@ -155,7 +156,7 @@ contract EswapMainnetOneCentMarginForkTest is Test {
         // denominated in WETH: 10_000 raw USDC / 3000 USDC-per-WETH ~= 3.33e12
         // wei, less the pool fee. Value it back to 18-decimal USD and require
         // ~one cent (0.01e18), NOT the 6-decimal raw amount.
-        (Currency collateralCcy,) = hook.positionCurrencies(key, trader);
+        (Currency collateralCcy,) = V5LegacyCompat.positionCurrencies(address(hook), key, trader);
         assertEq(Currency.unwrap(collateralCcy), BASE_WETH, "collateral must be WETH");
         assertGt(collateral, 0, "position has no collateral");
         uint256 collateralUsd = (collateral * 3000e18) / 1e18;
@@ -184,7 +185,7 @@ contract EswapMainnetOneCentMarginForkTest is Test {
 
         _openPosition(ONE_CENT);
 
-        (, uint256 collateral, uint256 borrowed,,,,,,) = hook.positions(key.toId(), trader);
+        (, uint256 collateral, uint256 borrowed,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertEq(borrowed, 0, "1x must not borrow");
         assertGt(collateral, 0, "raw floor must also open a $0.01 position");
         uint256 collateralUsd = (collateral * 3000e18) / 1e18;

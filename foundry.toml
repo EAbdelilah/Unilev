@@ -4,7 +4,9 @@ out = 'out'
 libs = ['lib']
 gas_reports = ["*"]
 optimizer = true
-optimizer_runs = 200
+# runs = 1 matches the deploy profile the live stack was built from, and keeps
+# EswapMarginHook under EIP-170 (runs = 200 overflowed by 126 bytes).
+optimizer_runs = 1
 solc = "0.8.27"
 evm_version = "cancun"
 via_ir = true
@@ -30,6 +32,25 @@ optimizer_runs = 1
 # each other.
 out = 'out-deploy'
 skip = ["test/**", "src/v4/test/**"]
+
+# V5-specific unit tests (isolated from the still-migrating v4 suite).
+[profile.v5]
+src = 'v5test'
+test = 'v5test'
+out = 'out-v5'
+libs = ['lib']
+optimizer = true
+optimizer_runs = 1
+solc = "0.8.27"
+evm_version = "cancun"
+via_ir = true
+remappings = [
+    '@uniswap/v4-core/=lib/v4-core/',
+]
+fs_permissions = [
+    { access = "read-write", path = "." },
+    { access = "read", path = "C:/Users/faar_/AppData/Local/Temp/opencode" },
+]
 
 # Non-breaking external integration suite. Kept in its own source/test/out
 # trees so `make test` and the committed deployment profiles are untouched.

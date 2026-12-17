@@ -18,6 +18,8 @@ import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 interface IEswapPositionState {
     function positionSolver(bytes32 poolId, address trader) external view returns (address);
     function positionEpoch(bytes32 poolId, address trader) external view returns (uint256);
+    function latestPositionId(PoolId poolId, address trader) external view returns (uint256);
+    function positionSolver(uint256 positionId) external view returns (address);
 }
 
 /**
@@ -469,8 +471,12 @@ contract EswapSettlement is Ownable, ReentrancyGuard {
         } catch {
             return true;
         }
-        try IEswapPositionState(hook).positionSolver(poolId, trader) returns (address solver) {
-            return solver != address(0);
+        try IEswapPositionState(hook).latestPositionId(PoolId.wrap(poolId), trader) returns (uint256 positionId) {
+            try IEswapPositionState(hook).positionSolver(positionId) returns (address solver) {
+                return solver != address(0);
+            } catch {
+                return true;
+            }
         } catch {
             return true;
         }

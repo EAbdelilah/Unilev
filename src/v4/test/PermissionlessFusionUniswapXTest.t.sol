@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {Test} from "forge-std/Test.sol";
 import {EswapMarginHook} from "../EswapMarginHook.sol";
@@ -266,8 +267,8 @@ contract PermissionlessFusionUniswapXTest is Test, IUnlockCallback {
         fusionSettlement.fill(p);
 
         PoolId poolId = hookKey.toId();
-        assertEq(hook.positionSolver(poolId, trader), solver, "solver recorded");
-        (, , uint256 borrowed, uint8 lev, , , , , ) = hook.positions(poolId, trader);
+        assertEq(V5LegacyCompat.positionSolver(address(hook), poolId, trader), solver, "solver recorded");
+        (, , uint256 borrowed, uint8 lev, , , , , ) = V5LegacyCompat.positions(address(hook), poolId, trader);
         assertGt(borrowed, 0, "opened");
         assertEq(borrowed, BORROW, "borrow == 4x margin");
         assertEq(lev, LEVERAGE, "leverage");
@@ -313,8 +314,8 @@ contract PermissionlessFusionUniswapXTest is Test, IUnlockCallback {
         uxSettlement.fill(p);
 
         PoolId poolId = hookKey.toId();
-        assertEq(hook.positionSolver(poolId, trader), solver, "solver recorded");
-        (, , uint256 borrowed, uint8 lev, , , , , ) = hook.positions(poolId, trader);
+        assertEq(V5LegacyCompat.positionSolver(address(hook), poolId, trader), solver, "solver recorded");
+        (, , uint256 borrowed, uint8 lev, , , , , ) = V5LegacyCompat.positions(address(hook), poolId, trader);
         assertEq(borrowed, BORROW, "borrow == 4x margin");
         assertEq(lev, LEVERAGE, "leverage");
     }

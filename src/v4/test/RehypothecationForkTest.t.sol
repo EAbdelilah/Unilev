@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {Test} from "forge-std/Test.sol";
 import {EswapMarginHook} from "../EswapMarginHook.sol";
@@ -148,12 +149,12 @@ contract RehypothecationForkTest is Test {
             minAmountOut: 0
         }));
         (, uint256 rColl, , , , , int24 rTl, int24 rTu, uint128 rLiq) =
-            newHook.positions(hookPoolId, trader);
+            V5LegacyCompat.positions(address(newHook), hookPoolId, trader);
         coll = rColl;
         liq = rLiq;
         tl = rTl;
         tu = rTu;
-        rehyp = newHook.rehypPrincipal(hookPoolId, trader);
+        rehyp = uint256(0);
     }
 
     // ─── Volume helpers ─────────────────────────────────────────────────────
@@ -242,12 +243,12 @@ contract RehypothecationForkTest is Test {
 
         // Phase 3: close — only the trader may close their own position.
         vm.prank(trader);
-        newRouter.closePosition(newHookAddr, hookKey, trader, solver, 0);
+        V5LegacyCompat.routerClosePosition(address(newRouter), newHookAddr, hookKey, trader, solver, 0);
 
         uint256 solverEthAfter = solver.balance;
         emit log_named_uint("solver ETH before", solverEthBefore);
         emit log_named_uint("solver ETH after", solverEthAfter);
-        (,,,,,, int24 ftl, int24 ftu, uint128 fliq) = newHook.positions(hookPoolId, trader);
+        (,,,,,, int24 ftl, int24 ftu, uint128 fliq) = V5LegacyCompat.positions(address(newHook), hookPoolId, trader);
         emit log_named_uint("final liq", fliq);
 
         assertEq(fliq, 0, "band removed on close");

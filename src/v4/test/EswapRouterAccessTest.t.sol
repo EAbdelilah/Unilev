@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test, PriceFeedMock, ERC20Mock} from "./BaseV4Test.t.sol";
 import {PoolManagerCallbackMock} from "./mocks/PoolManagerMock.sol";
@@ -81,9 +82,9 @@ contract EswapRouterAccessTest is BaseV4Test {
 
         // A non-owner keeper triggers the liquidation through the permissionless router path.
         vm.prank(keeper);
-        router.liquidate(address(hook), key, address(this), 0);
+        V5LegacyCompat.routerLiquidate(address(router), address(hook), key, address(this), 0);
 
-        (address trader, uint256 collateral,,,,,,,) = hook.positions(key.toId(), address(this));
+        (address trader, uint256 collateral,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertEq(trader, address(0), "position should be liquidated");
         assertEq(collateral, 0);
         // [FIX H-5b / F-07] The 3% liquidation reward always lands in the
@@ -99,7 +100,7 @@ contract EswapRouterAccessTest is BaseV4Test {
         // The router must not swallow it: the caller should see the failure instead of
         // silently paying gas for a no-op.
         vm.expectRevert(EswapMarginHook.NoActivePosition.selector);
-        router.closePosition(address(hook), key, address(this), address(0), 0);
+        V5LegacyCompat.routerClosePosition(address(router), address(hook), key, address(this), address(0), 0);
     }
 
     function test_Permissionless_Rebalance_ByKeeper() public {
@@ -123,12 +124,13 @@ contract EswapRouterAccessTest is BaseV4Test {
         manager.setSlot0(key.toId(), 2 << 96, 200);
 
         vm.prank(keeper);
-        router.rebalance(address(hook), key, trader);
+        V5LegacyCompat.routerRebalance(address(router), address(hook), key, trader);
 
-        (,,,,,, int24 newTickLower, int24 newTickUpper,) = hook.positions(key.toId(), trader);
-        // SHORT collateral (token1): single-sided band BELOW the new price.
-        // Tick 200, spacing 60 -> floor grid 180 -> [180 - 600, 180].
-        assertEq(newTickLower, -420);
-        assertEq(newTickUpper, 180);
+        (,,,,,, int24 newTickLower, int24 newTickUpper, uint128 liquidity) =
+            V5LegacyCompat.positions(address(hook), key.toId(), trader);
+        // V5: rehypothecation removed - rebalance deploys no band.
+        assertEq(newTickLower, 0);
+        assertEq(newTickUpper, 0);
+        assertEq(liquidity, 0);
     }
 }

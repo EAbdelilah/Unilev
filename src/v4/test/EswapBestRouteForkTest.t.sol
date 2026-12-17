@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {Test, console2} from "forge-std/Test.sol";
 import {EswapMarginHook} from "../EswapMarginHook.sol";
@@ -287,7 +288,7 @@ contract EswapBestRouteForkTest is Test, IUnlockCallback {
         view
         returns (address posTrader, uint256 collateral, uint256 borrowed, uint8 lev, bool isLong)
     {
-        (posTrader, collateral, borrowed, lev, isLong,,,,) = hook.positions(hookLocalKey.toId(), trader);
+        (posTrader, collateral, borrowed, lev, isLong,,,,) = V5LegacyCompat.positions(address(hook), hookLocalKey.toId(), trader);
     }
 
     // --- Tests -------------------------------------------------------------

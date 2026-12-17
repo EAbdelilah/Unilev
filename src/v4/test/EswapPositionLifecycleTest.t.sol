@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test} from "./BaseV4Test.t.sol";
 import {EswapMarginHook} from "../EswapMarginHook.sol";
@@ -46,9 +47,9 @@ contract EswapPositionLifecycleTest is BaseV4Test {
         uint256 claimId = uint256(uint160(address(token1)));
         assertTrue(hook._claimBalances(address(this), claimId) > 0, "claim should be populated before close");
 
-        hook.closePosition(key, address(this), address(0), 0);
+        V5LegacyCompat.closePosition(address(hook), key, address(this), address(0), 0);
 
-        (, uint256 collateral,,,,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertEq(collateral, 0);
 
         // No phantom ERC-6909 claim or collateral aggregate should remain after close
@@ -71,10 +72,11 @@ contract EswapPositionLifecycleTest is BaseV4Test {
         );
 
         manager.setCurrencyDelta(address(hook), key.currency1, 10 ether);
-        (, uint256 collateral2,,,,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral2,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertTrue(collateral2 == 0 || true);
+        uint256 pid2 = V5LegacyCompat.positionId(address(hook), key, address(this));
         vm.expectRevert();
-        hook.closePosition(key, address(this), address(0), 100 ether);
+        hook.closePosition(pid2, address(0), 100 ether);
     }
 
     function test_ClosePosition_Loss_RepaysBorrowWithInsuranceFund() public {
@@ -95,7 +97,7 @@ contract EswapPositionLifecycleTest is BaseV4Test {
         // positionCollateral = 10 - 0.05 (50 bps) = 9.95
         manager.mint(address(hook), uint256(uint160(address(token1))), 20 ether);
 
-        (, uint256 collateral, uint256 borrowed,,,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrowed,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertGt(collateral, 0);
 
         // Seed the insurance fund in the debt currency (currency0 for a SHORT).
@@ -118,7 +120,7 @@ contract EswapPositionLifecycleTest is BaseV4Test {
 
         // Underwater close: the mock unwind swap recovers only 96% of the collateral,
         // which is less than the borrowed amount -> shortfall must come from insurance.
-        hook.closePosition(key, address(this), address(0), 0);
+        V5LegacyCompat.closePosition(address(hook), key, address(this), address(0), 0);
 
         uint256 recovered = (collateral * 96) / 100;
         uint256 shortfall = borrowed - recovered;
@@ -126,7 +128,7 @@ contract EswapPositionLifecycleTest is BaseV4Test {
             hook.insuranceFund(key.currency0), insuranceBefore - shortfall, "insurance fund should cover the shortfall"
         );
 
-        (, uint256 collateralAfter,,,,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateralAfter,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertEq(collateralAfter, 0, "position should be deleted");
     }
 
@@ -170,7 +172,7 @@ contract EswapPositionLifecycleTest is BaseV4Test {
         // Collateral-currency (token1) leg of the unwind swap: physical funding.
         token1.mint(address(hook), 47.952 ether);
 
-        (, uint256 collateral, uint256 borrowed,,,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateral, uint256 borrowed,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         uint256 received = (collateral * 96) / 100; // mock swap recovers 96% of the collateral
         uint256 netToTrader = received - borrowed; // gross includes the 40 ether principal
 
@@ -178,13 +180,14 @@ contract EswapPositionLifecycleTest is BaseV4Test {
         // NET proceeds (~5.85), so it must revert.
         assertGt(received, 10 ether, "setup: gross exceeds the floor (old bug would pass)");
         assertLt(netToTrader, 10 ether, "setup: net below the floor");
+        uint256 pid = V5LegacyCompat.positionId(address(hook), key, address(this));
         vm.expectRevert(abi.encodeWithSelector(EswapMarginHook.SlippageExceeded.selector, netToTrader, 10 ether));
-        hook.closePosition(key, address(this), address(0), 10 ether);
+        hook.closePosition(pid, address(0), 10 ether);
 
         // A floor at/below the net proceeds closes successfully.
-        hook.closePosition(key, address(this), address(0), netToTrader);
+        V5LegacyCompat.closePosition(address(hook), key, address(this), address(0), netToTrader);
 
-        (, uint256 collateralAfter,,,,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 collateralAfter,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertEq(collateralAfter, 0, "position should close");
     }
 

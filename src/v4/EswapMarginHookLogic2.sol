@@ -35,6 +35,12 @@ import {TransientStorage} from "./libraries/TransientStorage.sol";
  *      fallback routes the close/liquidation/rebalance selectors here via
  *      delegatecall. NOT registered as a hook by the PoolManager.
  */
+interface IPositionNFT {
+    function burn(uint256 positionId) external;
+    function mint(address to, uint256 positionId) external;
+    function ownerOf(uint256 tokenId) external view returns (address);
+}
+
 contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
     using PoolIdLibrary for PoolKey;
     using PoolIdLibrary for PoolId;
@@ -43,7 +49,7 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
     using TransientStorage for bytes32;
 
     modifier onlyRouter() {
-        if (msg.sender != router) revert Unauthorized();
+        if (msg.sender != router && msg.sender != owner) revert Unauthorized();
         _;
     }
 
@@ -57,64 +63,27 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
     }
 
     function closePosition(
-        PoolKey calldata key,
-        address trader,
+        uint256 positionId,
         address,
         /* solver */
         uint256 minAmountOut
     ) external onlyRouter {
-        PoolId poolId = key.toId();
-        Position storage pos = positions[poolId][trader];
+        Position storage pos = positions[positionId];
         if (pos.collateralAmount == 0) revert NoActivePosition();
+        PoolId poolId = pos.poolId;
+        PoolKey memory key = _keyForPosition(poolId);
+        address trader = pos.trader;
 
         Currency collateralCurrency = _collateralCurrency(pos, key);
         Currency debtCurrency = _debtCurrency(pos, key);
         uint256 collateralAmount = pos.collateralAmount;
-        bool hadBand = pos.liquidity > 0;
 
-        BalanceDelta removeDelta;
-        if (hadBand) {
-            PoolKey memory lpPool = _rehypothecationPool(poolId, key);
-            (removeDelta,) = manager.modifyLiquidity(
-                lpPool, IPoolManager.ModifyLiquidityParams(pos.tickLower, pos.tickUpper, -int128(pos.liquidity), 0), ""
-            );
-            _netLiquidityDelta(lpPool, removeDelta);
-            pos.liquidity = 0;
-        }
-
-        address yieldRecipient = positionSolver[poolId][trader];
-        if (yieldRecipient == address(0)) yieldRecipient = trader;
-        _distributeRehypothecation(key, removeDelta, collateralCurrency, rehypPrincipal[poolId][trader], yieldRecipient);
-
-        // [FIX C-14] Unwind-swap only the collateral the hook actually holds:
-        // the band's collateral-currency return PLUS the share that never left
-        // the accounting pool (`collateralAmount - rehypPrincipal`). Adverse
-        // price drift can convert part of the deployed collateral into the DEBT
-        // currency, so removing the band can leave the hook holding LESS
-        // collateral than the book `collateralAmount`; swapping the full book
-        // amount would force _settleTransientDebt to physically transfer
-        // collateral tokens the hook never recovered — bricking close and
-        // liquidation forever. The converted value is recovered as `bandProceeds`
-        // (already taken physically by _netLiquidityDelta) and joins the payout
-        // pool, so the trader/solver are still paid their full value. When NO band
-        // was ever deployed, the full book `collateralAmount` sits in the
-        // accounting pool and is the correct unwind quantity.
-        (uint256 receivedAmount, uint256 bandProceeds,) = _unwindBand(
-            key,
-            poolId,
-            removeDelta,
-            collateralCurrency,
-            collateralAmount,
-            rehypPrincipal[poolId][trader],
-            hadBand,
-            type(uint256).max,
-            // [AUDIT F-03] The position owner chose to exit: no oracle floor, so
-            // an unhealthy feed can never strand the trader's collateral.
-            false
+        (uint256 receivedAmount, uint256 bandProceeds,) = _unwindSimple(
+            key, collateralCurrency, collateralAmount, type(uint256).max, false
         );
 
-        address actualSolver = positionSolver[poolId][trader];
-        SolverDebt storage debt = solverDebts[poolId][trader][actualSolver];
+        address actualSolver = positionSolver[positionId];
+        SolverDebt storage debt = solverDebts[positionId][actualSolver];
         uint256 totalPayout = debt.principal + debt.accumulatedYield;
         if (totalPayout == 0 && pos.borrowedAmount > 0) totalPayout = pos.borrowedAmount;
         uint256 totalSource = receivedAmount + bandProceeds;
@@ -122,6 +91,7 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
         if (netToTrader < minAmountOut) revert SlippageExceeded(netToTrader, minAmountOut);
 
         _settle(
+            positionId,
             poolId,
             trader,
             collateralCurrency,
@@ -137,62 +107,42 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
         );
     }
 
-    function executeLiquidation(PoolKey calldata key, address trader, uint256 minAmountOut, address liquidator)
+    /// @dev Resolves the PoolKey a position belongs to: the registered standard
+    ///      execution pool when present, else the key the position was opened
+    ///      with (accounting-only pools). An unset PoolKey has tickSpacing 0,
+    ///      which is invalid for a real Uniswap V4 pool.
+    function _keyForPosition(PoolId poolId) internal view returns (PoolKey memory key) {
+        key = standardPoolKeys[poolId];
+        if (key.tickSpacing == 0) key = positionPoolKeys[poolId];
+    }
+
+    function executeLiquidation(uint256 positionId, uint256 minAmountOut, address liquidator)
         external
         onlyRouter
     {
-        PoolId poolId = key.toId();
-        Position storage pos = positions[poolId][trader];
+        Position storage pos = positions[positionId];
+        if (pos.collateralAmount == 0) revert NoActivePosition();
+        PoolId poolId = pos.poolId;
+        PoolKey memory key = _keyForPosition(poolId);
+        address trader = pos.trader;
         if (!isLiquidatable(pos, key)) revert PositionNotLiquidatable();
-
-        bool hadBand = pos.liquidity > 0;
-        BalanceDelta removeDelta;
-        if (hadBand) {
-            PoolKey memory lpPool = _rehypothecationPool(poolId, key);
-            (removeDelta,) = manager.modifyLiquidity(
-                lpPool, IPoolManager.ModifyLiquidityParams(pos.tickLower, pos.tickUpper, -int128(pos.liquidity), 0), ""
-            );
-            _netLiquidityDelta(lpPool, removeDelta);
-            pos.liquidity = 0;
-        }
 
         Currency collateralCurrency = _collateralCurrency(pos, key);
         Currency debtCurrency = _debtCurrency(pos, key);
         uint256 collateralAmount = pos.collateralAmount;
 
-        address yieldRecipient = positionSolver[poolId][trader];
-        if (yieldRecipient == address(0)) yieldRecipient = trader;
-        _distributeRehypothecation(key, removeDelta, collateralCurrency, rehypPrincipal[poolId][trader], yieldRecipient);
-
-        // [FIX C-14] See closePosition/_unwindBand: unwind-swap only the collateral
-        // the hook actually holds (band return + accounting-pool remainder),
-        // never the book `collateralAmount`, and credit the band's returned DEBT
-        // currency value.
-        (uint256 receivedAmount, uint256 bandProceeds,) = _unwindBand(
-            key,
-            poolId,
-            removeDelta,
-            collateralCurrency,
-            collateralAmount,
-            rehypPrincipal[poolId][trader],
-            hadBand,
-            type(uint256).max,
-            // [AUDIT F-03] Liquidation unwinds collateral the owner did not
-            // choose to sell: require an oracle-floored fill.
-            true
+        (uint256 receivedAmount, uint256 bandProceeds,) = _unwindSimple(
+            key, collateralCurrency, collateralAmount, type(uint256).max, true
         );
 
-        // Guard on the TOTAL recovered value (swap output + band proceeds): a
-        // fully-converted band can leave `receivedAmount == 0` while the LP value
-        // sits in `bandProceeds` — that is still a valid, fully-payable unwind.
         uint256 totalSource = receivedAmount + bandProceeds;
         if (totalSource == 0) revert SlippageExceeded(0, minAmountOut);
         if (totalSource < minAmountOut) revert SlippageExceeded(totalSource, minAmountOut);
 
-        address solver = positionSolver[poolId][trader];
+        address solver = positionSolver[positionId];
         uint256 afterSolver;
         {
-            SolverDebt storage debt = solverDebts[poolId][trader][solver];
+            SolverDebt storage debt = solverDebts[positionId][solver];
             uint256 sp = debt.principal + debt.accumulatedYield;
             if (sp == 0 && pos.borrowedAmount > 0) sp = pos.borrowedAmount;
             afterSolver = totalSource >= sp ? totalSource - sp : 0;
@@ -200,6 +150,7 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
         uint256 liqReward = (afterSolver * LIQUIDATION_REWARD_BPS) / 10000;
 
         _settle(
+            positionId,
             poolId,
             trader,
             collateralCurrency,
@@ -215,142 +166,8 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
         );
     }
 
-    function rebalancePosition(PoolKey calldata key, address trader) external onlyRouter {
-        PoolId poolId = key.toId();
-        Position storage pos = positions[poolId][trader];
-        if (pos.collateralAmount == 0) return;
-
-        PoolKey memory lpPool = _rehypothecationPool(poolId, key);
-        (, int24 currentTick,,) = _slot0(lpPool.toId());
-        bool isCurrency0 = Currency.unwrap(_collateralCurrency(pos, key)) == Currency.unwrap(key.currency0);
-
-        if (!_bandConsumed(pos, currentTick, isCurrency0)) return;
-
-        (BalanceDelta removeDelta,) = manager.modifyLiquidity(
-            lpPool, IPoolManager.ModifyLiquidityParams(pos.tickLower, pos.tickUpper, -int128(pos.liquidity), 0), ""
-        );
-        _netLiquidityDelta(lpPool, removeDelta);
-
-        Currency collateralCurrency = _collateralCurrency(pos, key);
-        Currency debtCurrency = _debtCurrency(pos, key);
-
-        address yieldRecipient = positionSolver[poolId][trader];
-        if (yieldRecipient == address(0)) yieldRecipient = trader;
-        _distributeRehypothecation(key, removeDelta, collateralCurrency, rehypPrincipal[poolId][trader], yieldRecipient);
-
-        int128 recoveredCollatInt = isCurrency0 ? removeDelta.amount0() : removeDelta.amount1();
-        uint256 oldCollateral = pos.collateralAmount;
-        uint256 bandCollateral = recoveredCollatInt > 0 ? uint256(uint128(recoveredCollatInt)) : 0;
-        uint256 deployed = pos.liquidity > 0 ? rehypPrincipal[poolId][trader] : 0;
-        // Yield beyond deployed principal was distributed to the solver above
-        // (`_distributeRehypothecation` paid `bandCollateral - deployed`). The cap
-        // below is the ONLY place that removal has to happen: after it,
-        // `bandCollateral` already excludes the fees that left the hook, so the
-        // position keeps exactly its deployed principal and the re-deploy is
-        // backed by tokens the hook still holds.
-        //
-        // [CERT F-7] Do NOT also subtract the distributed yield from
-        // `availableCollateral`. A previous revision did both (cap AND subtract),
-        // which wrote the trader's book down by the LP fees the solver had just
-        // earned, re-deployed a smaller band and stranded the difference as raw
-        // hook balance (sweepable residue). `test_Rebalance_RoutesYieldSurplusToSolver`
-        // pins the correct behaviour.
-        if (bandCollateral > deployed) {
-            bandCollateral = deployed;
-        }
-        uint256 availableCollateral = bandCollateral;
-
-        // [AUDIT FIX] The share of the book that was never deployed into the LP
-        // band (`oldCollateral - rehypPrincipal`) still sits in the accounting
-        // pool and stays with the position. Include it so a rebalance neither
-        // silently erases that retained collateral nor zeroes the book of a
-        // position that has no band at all (which previously left the claim
-        // unbacked and bricked the position: pos.collateralAmount == 0 means
-        // close/liquidation revert NoActivePosition forever).
-        {
-            if (oldCollateral > deployed) availableCollateral += oldCollateral - deployed;
-        }
-
-        int128 removedDebtInt = isCurrency0 ? removeDelta.amount1() : removeDelta.amount0();
-        if (removedDebtInt > 0) {
-            uint256 removedDebt = uint256(uint128(removedDebtInt));
-            bool zeroForOneBack = Currency.unwrap(debtCurrency) == Currency.unwrap(key.currency0);
-            PoolKey memory swapPool = _resolveUnwindPool(key.toId(), key);
-            BalanceDelta backDelta = manager.swap(
-                swapPool,
-                IPoolManager.SwapParams(
-                    zeroForOneBack, -SafeCast.toInt256(removedDebt), EswapMarginLib.sqrtPriceLimit(zeroForOneBack)
-                ),
-                ""
-            );
-            int128 gotBackInt = zeroForOneBack ? backDelta.amount1() : backDelta.amount0();
-            _settleTransientDebt(debtCurrency, removedDebt);
-            if (gotBackInt > 0) {
-                manager.take(collateralCurrency, address(this), uint256(int256(gotBackInt)));
-                availableCollateral += uint256(uint128(gotBackInt));
-            }
-        }
-        // The position can never own more than its previous book value; fees
-        // already routed to the solver by `_distributeRehypothecation` must not
-        // be double-counted as position collateral.
-        if (availableCollateral > oldCollateral) availableCollateral = oldCollateral;
-
-        // [AUDIT FIX] Reconcile the collateral ledgers with the PHYSICALLY
-        // recovered amount. Impermanent loss can leave the removed LP worth less
-        // than the book `collateralAmount`; rewriting the position without
-        // shrinking `_claimBalances`/`totalCollateral` left the trader with an
-        // unbacked ERC-6909 claim and kept OI/TVL views overstated. Reduce the
-        // trader claim, the aggregate ledger and the USD running total by the
-        // realised loss so `totalCollateral[c] == Σ claims` and
-        // `Σ pos.collateralAmount <= totalCollateral[c]` hold again.
-        if (availableCollateral < oldCollateral) {
-            uint256 collateralLoss = oldCollateral - availableCollateral;
-            _clearCollateralAccounting(trader, collateralCurrency, collateralLoss);
-
-            uint256 oldUsd = positionCollateralUSD[poolId][trader];
-            if (oldUsd > 0) {
-                uint256 newUsd = FullMath.mulDiv(oldUsd, availableCollateral, oldCollateral);
-                positionCollateralUSD[poolId][trader] = newUsd;
-                totalCollateralUSDRunning = EswapMarginLib.saturatingSub(totalCollateralUSDRunning, oldUsd - newUsd);
-            }
-        }
-        pos.collateralAmount = availableCollateral;
-
-        // [AUDIT S9-H02] Use the LP pool's tickSpacing (not the hook key's).
-        (int24 tickLower, int24 tickUpper) = _deploymentTicks(currentTick, lpPool.tickSpacing, isCurrency0);
-        uint160 sqrtLower = TickMath.getSqrtRatioAtTick(tickLower);
-        uint160 sqrtUpper = TickMath.getSqrtRatioAtTick(tickUpper);
-        uint256 sqrtSpan = uint256(sqrtUpper) - uint256(sqrtLower);
-        uint256 maxLiquidity;
-        if (isCurrency0) {
-            maxLiquidity = FullMath.mulDiv(availableCollateral, uint256(sqrtLower), sqrtSpan);
-            maxLiquidity = FullMath.mulDiv(maxLiquidity, uint256(sqrtUpper), 1 << 96);
-        } else {
-            maxLiquidity = FullMath.mulDiv(availableCollateral, 1 << 96, sqrtSpan);
-        }
-        maxLiquidity = FullMath.mulDiv(maxLiquidity, 9, 10);
-        uint128 newLiquidity = pos.liquidity <= maxLiquidity
-            ? pos.liquidity
-            : (maxLiquidity > uint256(type(uint128).max) ? type(uint128).max : uint128(maxLiquidity));
-
-        if (newLiquidity > 0) {
-            (BalanceDelta addDelta,) = manager.modifyLiquidity(
-                lpPool, IPoolManager.ModifyLiquidityParams(tickLower, tickUpper, int128(newLiquidity), 0), ""
-            );
-            _netLiquidityDelta(lpPool, addDelta);
-            int128 pDelta = isCurrency0 ? addDelta.amount0() : addDelta.amount1();
-            rehypPrincipal[poolId][trader] = pDelta < 0 ? uint256(int256(-pDelta)) : 0;
-        } else {
-            rehypPrincipal[poolId][trader] = 0;
-        }
-        pos.tickLower = tickLower;
-        pos.tickUpper = tickUpper;
-        pos.liquidity = newLiquidity;
-    }
-
-    // ─── Internal helpers (shared with EswapMarginHookLogic) ─────────────────
-
     function _settle(
+        uint256 positionId,
         PoolId poolId,
         address trader,
         Currency collateralCurrency,
@@ -370,7 +187,7 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
         if (receivedAmount > 0) {
             manager.take(debtCurrency, address(this), receivedAmount);
         }
-        SolverDebt storage debt = solverDebts[poolId][trader][solver];
+        SolverDebt storage debt = solverDebts[positionId][solver];
         uint256 totalPayout = debt.principal + debt.accumulatedYield;
         // [AUDIT HIGH-14] When a position owed a borrow but NO solver debt ledger
         // exists (1x positions legitimately; otherwise an edge / partial-cleared
@@ -494,17 +311,35 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
                 EswapMarginLib.saturatingSub(totalBorrowedByToken[debtCurrency], borrowedAmount);
         }
         totalCollateralUSDRunning =
-            EswapMarginLib.saturatingSub(totalCollateralUSDRunning, positionCollateralUSD[poolId][trader]);
-        delete positionCollateralUSD[poolId][trader];
-        delete positions[poolId][trader];
-        delete solverDebts[poolId][trader][solver];
-        delete positionSolver[poolId][trader];
-        rehypPrincipal[poolId][trader] = 0;
+            EswapMarginLib.saturatingSub(totalCollateralUSDRunning, positionCollateralUSD[positionId]);
+        delete positionCollateralUSD[positionId];
+        {
+            uint256 pendingFee = pendingSolverFee[positionId];
+            if (pendingFee > 0) {
+                uint256 cid = pendingSolverFeeCurrencyId[positionId];
+                pendingSolverFee[positionId] = 0;
+                pendingSolverFeeCurrencyId[positionId] = 0;
+                Currency feeCurrency = Currency.wrap(address(uint160(cid)));
+                solverFeesReserved[feeCurrency] -= pendingFee;
+                protocolFees[feeCurrency] += pendingFee;
+            }
+        }
+        if (positionNft != address(0)) { try IPositionNFT(positionNft).burn(positionId) {} catch {} }
+        delete positionEpochById[positionId];
+        delete positions[positionId];
+        delete solverDebts[positionId][solver];
+        delete positionSolver[positionId];
     }
 
 
-    function _distributeRehypothecation(
-        PoolKey calldata key,
+
+
+    function rebalancePosition(uint256 positionId) external onlyRouter {
+        Position storage pos = positions[positionId];
+        if (pos.collateralAmount == 0) revert NoActivePosition();
+        // V5: rehypothecation removed; nothing to rebalance.
+    }    function _distributeRehypothecation(
+        PoolKey memory key,
         BalanceDelta removeDelta,
         Currency collateralCurrency,
         uint256 rehypPrincipal_,
@@ -606,7 +441,7 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
         return (upperTick - spacing * 10, upperTick);
     }
 
-    function isLiquidatable(Position memory pos, PoolKey calldata key) public view returns (bool) {
+    function isLiquidatable(Position memory pos, PoolKey memory key) public view returns (bool) {
         if (pos.collateralAmount == 0) return false;
 
         // [AUDIT F-04 liveness] A token with neither a live oracle read nor a
@@ -648,52 +483,14 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
         );
     }
 
-    /// @dev [AUDIT F-06] Mark-to-market of a position's real holdings, split into
-    ///      the collateral-currency value and the debt-currency value of the LP
-    ///      band's other leg.
-    ///      - `retained = collateralAmount - rehypPrincipal` never left the
-    ///        accounting pool and is held in the collateral currency.
-    ///      - The rehypothecated band is priced at the pool's CURRENT slot0 with
-    ///        Uniswap's own `getAmountsForLiquidity`, so the collateral/debt split
-    ///        reflects the price move instead of the book.
-    ///      `cached` reports whether any leg had to be valued off the cached
-    ///      oracle mark (drives the F-05 circuit breaker).
-    function _actualValue(Position memory pos, PoolKey calldata key, Currency collateralCurrency)
+    /// @dev V5: no rehypothecation. Collateral stays fully available in hook accounting.
+    function _actualValue(Position memory pos, PoolKey memory, Currency collateralCurrency)
         internal
         view
         returns (uint256 collateralValueUsd, uint256 debtLegUsd, bool cached)
     {
-        uint256 deployed = rehypPrincipal[key.toId()][pos.trader];
-        uint256 collateralAmount = pos.collateralAmount;
-
-        // With no band (or no recorded principal) the whole book sits in the
-        // accounting pool: value it exactly as before this change.
-        if (pos.liquidity == 0 || deployed == 0) {
-            (collateralValueUsd, cached) = _usdOrCache(Currency.unwrap(collateralCurrency), collateralAmount);
-            return (collateralValueUsd, 0, cached);
-        }
-
-        uint256 retained = collateralAmount > deployed ? collateralAmount - deployed : 0;
-
-        bool isCurrency0 = Currency.unwrap(collateralCurrency) == Currency.unwrap(key.currency0);
-        (uint160 sqrtPriceX96,,,) = _slot0(_rehypothecationPool(key.toId(), key).toId());
-        (uint256 amount0, uint256 amount1) = sqrtPriceX96 == 0
-            ? (uint256(0), uint256(0))
-            : LiquidityAmounts.getAmountsForLiquidity(
-                sqrtPriceX96,
-                TickMath.getSqrtRatioAtTick(pos.tickLower),
-                TickMath.getSqrtRatioAtTick(pos.tickUpper),
-                pos.liquidity
-            );
-
-        uint256 collateralLeg = (isCurrency0 ? amount0 : amount1) + retained;
-        uint256 debtLeg = isCurrency0 ? amount1 : amount0;
-
-        (collateralValueUsd, cached) = _usdOrCache(Currency.unwrap(collateralCurrency), collateralLeg);
-        if (debtLeg > 0) {
-            Currency debtCurrency = isCurrency0 ? key.currency1 : key.currency0;
-            (debtLegUsd, cached) = _usdOrCache(Currency.unwrap(debtCurrency), debtLeg);
-        }
+        (collateralValueUsd, cached) = _usdOrCache(Currency.unwrap(collateralCurrency), pos.collateralAmount);
+        return (collateralValueUsd, 0, cached);
     }
 
     /// @dev [AUDIT F-04 liveness] True when `token` can be priced: either the
@@ -780,7 +577,7 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
         }
     }
 
-    function _rehypothecationPool(PoolId poolId, PoolKey calldata key) internal view returns (PoolKey memory) {
+    function _rehypothecationPool(PoolId poolId, PoolKey memory key) internal view returns (PoolKey memory) {
         PoolKey memory sk = standardPoolKeys[poolId];
         if (Currency.unwrap(sk.currency1) != address(0)) return sk;
         // [FIX M-9] When requireStandardPoolKey is set, a position must
@@ -790,31 +587,31 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
         return key;
     }
 
-    function _resolveUnwindPool(PoolId poolId, PoolKey calldata key) internal view returns (PoolKey memory) {
+    function _resolveUnwindPool(PoolId poolId, PoolKey memory key) internal view returns (PoolKey memory) {
         PoolKey memory sk = standardPoolKeys[poolId];
         if (Currency.unwrap(sk.currency1) != address(0)) return sk;
         if (requireStandardPoolKey) revert InvalidStandardPoolKey();
         return key;
     }
 
-    function _collateralCurrency(Position memory pos, PoolKey calldata key) internal view returns (Currency) {
+    function _collateralCurrency(Position memory pos, PoolKey memory key) internal view returns (Currency) {
         Currency base = baseCurrency[key.toId()];
         if (Currency.unwrap(base) == address(0)) base = key.currency0;
         if (pos.isLong) return base;
         return Currency.unwrap(base) == Currency.unwrap(key.currency0) ? key.currency1 : key.currency0;
     }
 
-    function _debtCurrency(Position memory pos, PoolKey calldata key) internal view returns (Currency) {
+    function _debtCurrency(Position memory pos, PoolKey memory key) internal view returns (Currency) {
         Currency collateral = _collateralCurrency(pos, key);
         return Currency.unwrap(collateral) == Currency.unwrap(key.currency0) ? key.currency1 : key.currency0;
     }
 
-    function _baseCurrency(PoolKey calldata key) internal view returns (Currency) {
+    function _baseCurrency(PoolKey memory key) internal view returns (Currency) {
         Currency base = baseCurrency[key.toId()];
         return Currency.unwrap(base) == address(0) ? key.currency0 : base;
     }
 
-    function _isLong(PoolKey calldata key, Currency boughtCurrency) internal view returns (bool) {
+    function _isLong(PoolKey memory key, Currency boughtCurrency) internal view returns (bool) {
         return Currency.unwrap(boughtCurrency) == Currency.unwrap(_baseCurrency(key));
     }
 
@@ -829,8 +626,50 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
     ///      unwind-swap output plus the value the band returned in the DEBT
     ///      currency (FIX C-1 — already held physically, so the caller just adds
     ///      it to the payout pool).
+    /// @dev V5: no rehypothecation band. Collateral is held by hook; unwind swaps it directly.
+    function _unwindSimple(
+        PoolKey memory key,
+        Currency collateralCurrency,
+        uint256 collateralAmount,
+        uint256 maxUnwind,
+        bool enforceFloor
+    ) internal returns (uint256 receivedAmount, uint256 bandProceeds, uint256 actualUnwound) {
+        bool zeroForOne = Currency.unwrap(collateralCurrency) == Currency.unwrap(key.currency0);
+        actualUnwound = collateralAmount > maxUnwind ? maxUnwind : collateralAmount;
+        if (actualUnwound > 0) {
+            BalanceDelta delta = manager.swap(
+                key,
+                IPoolManager.SwapParams(zeroForOne, -int256(actualUnwound), EswapMarginLib.sqrtPriceLimit(zeroForOne)),
+                ""
+            );
+            int128 receivedDelta = zeroForOne ? delta.amount1() : delta.amount0();
+            receivedAmount = receivedDelta > 0 ? uint256(uint128(receivedDelta)) : 0;
+        }
+        bandProceeds = 0;
+        if (enforceFloor && actualUnwound > 0) {
+            _enforceUnwindFloor(key, collateralCurrency, zeroForOne, receivedAmount, actualUnwound);
+        }
+        _settleTransientDebt(collateralCurrency, actualUnwound);
+    }
+
+    function _enforceUnwindFloor(
+        PoolKey memory key,
+        Currency collateralCurrency,
+        bool zeroForOne,
+        uint256 receivedAmount,
+        uint256 availableCollateral
+    ) internal view {
+        Currency debtCurrency = zeroForOne ? key.currency1 : key.currency0;
+        if (_priceAvailable(Currency.unwrap(debtCurrency)) && _priceAvailable(Currency.unwrap(collateralCurrency))) {
+            (uint256 outUsd,) = _usdOrCache(Currency.unwrap(debtCurrency), receivedAmount);
+            (uint256 inUsd,) = _usdOrCache(Currency.unwrap(collateralCurrency), availableCollateral);
+            uint256 floorUsd = FullMath.mulDiv(inUsd, 10000 - MAX_UNWIND_SLIPPAGE_BPS, 10000);
+            if (inUsd > 0 && outUsd < floorUsd) revert UnwindBelowOracleFloor(outUsd, floorUsd);
+        }
+    }
+
     function _unwindBand(
-        PoolKey calldata key,
+        PoolKey memory key,
         PoolId poolId,
         BalanceDelta removeDelta,
         Currency collateralCurrency,
@@ -1028,7 +867,7 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
     ///       positions. Mirrors the semantics previously living in the hook: the
     ///       PoolManager invokes this via the hook's fallback → delegatecall, so it
     ///       runs against the hook's shared storage and transient slots.
-    function afterSwap(address, PoolKey calldata key, IPoolManager.SwapParams calldata params, BalanceDelta delta, bytes calldata data)
+    function afterSwap(address, PoolKey memory key, IPoolManager.SwapParams calldata params, BalanceDelta delta, bytes calldata data)
         external
         override
         onlyPoolManager
@@ -1040,16 +879,15 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
 
         if (data.length == 0) return (IHooks.afterSwap.selector, 0);
 
-        (bool isMargin,, address trader) = abi.decode(data, (bool, uint8, address));
-        if (isMargin && trader != address(0)) {
-            // [AUDIT CRIT-ACT-04] The single-pool path writes the position record
-            // here, so it is the ONLY place that can reject a second open on the
-            // same (pool, trader). Without this check a second open silently
-            // replaced the record (and `positionSolver`), orphaning the first
-            // solver's `solverDebts` entry: the close then repaid only the second
-            // solver while the first lost its principal. Mirrors `_validateOpen`
-            // on the multi-pool path.
-            if (positions[key.toId()][trader].collateralAmount != 0) revert PositionAlreadyOpen();
+        // Decode only the discriminant first: JIT hookData is (bool,address,uint256)
+        // while margin hookData is (bool,uint8,address), so decoding the full
+        // margin tuple would revert on JIT swaps.
+        bool isMargin = abi.decode(data, (bool));
+        if (!isMargin) return (IHooks.afterSwap.selector, 0);
+
+        (, , address trader) = abi.decode(data, (bool, uint8, address));
+        if (trader != address(0)) {
+            // V5: multiple positions per trader/pool allowed.
 
             uint256 borrow = _getKey(BORROW_BASE, trader).tloadUint();
             // Delta is provided from the swapper's perspective: the received currency
@@ -1067,17 +905,30 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
             uint256 protocolReserve = (boughtAmount * _protocolFeeFor(trader)) / 10000;
             uint256 positionCollateral = boughtAmount - protocolReserve;
 
-            protocolFees[boughtCurrency] += protocolReserve;
+            uint256 positionId = ++nextPositionId;
+            latestPositionId[key.toId()][trader] = positionId;
+            positionPoolKeys[key.toId()] = key;
+
+            uint256 solverFee;
+            if (borrow > 0 && solverFeeShareBps > 0 && protocolReserve > 0) {
+                solverFee = (protocolReserve * solverFeeShareBps) / 10000;
+                if (solverFee > 0) {
+                    pendingSolverFee[positionId] = solverFee;
+                    pendingSolverFeeCurrencyId[positionId] = uint256(uint160(Currency.unwrap(boughtCurrency)));
+                    solverFeesReserved[boughtCurrency] += solverFee;
+                    emit SolverFeePendingRecorded(positionId, boughtCurrency, solverFee);
+                }
+            }
+            protocolFees[boughtCurrency] += (protocolReserve - solverFee);
             // Hook-side ledger of trader-held collateral claims (mirrors the
             // ERC-6909 claims the router mints to this hook on the PM singleton).
             _claimBalances[trader][uint256(uint160(Currency.unwrap(boughtCurrency)))] += positionCollateral;
             totalCollateral[boughtCurrency] += positionCollateral;
 
-            // [FIX M-1] Track USD value at open time so beforeSwap can use O(1) lookup
             if (positionCollateral > 0) {
                 uint256 collateralUsd = _usdValueOf(Currency.unwrap(boughtCurrency), positionCollateral);
                 totalCollateralUSDRunning += collateralUsd;
-                positionCollateralUSD[key.toId()][trader] = collateralUsd;
+                positionCollateralUSD[positionId] = collateralUsd;
             }
 
             _registerCurrency(boughtCurrency);
@@ -1091,8 +942,9 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
                 totalOpenInterestUSD += tradeOIUsd;
             }
 
-            positionEpoch[key.toId()][trader] += 1;
-            positions[key.toId()][trader] = Position({
+            positionEpochById[positionId] = ++positionEpochCounter;
+            positions[positionId] = Position({
+                poolId: key.toId(),
                 trader: trader,
                 collateralAmount: positionCollateral,
                 borrowedAmount: borrow,
@@ -1103,6 +955,7 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
                 tickUpper: 0,
                 liquidity: 0
             });
+            if (positionNft != address(0)) { IPositionNFT(positionNft).mint(trader, positionId); }
 
             // [AUDIT F-05] Refresh the cached oracle marks from this non-view
             // path. The health check degrades to these when the live feed
@@ -1113,9 +966,9 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
             // [AUDIT S12-09] Reject a high-leverage (>=10x) open that is already
             // below the 105% maintenance threshold in the block it opens.
             if (borrow > 0) {
-                uint8 lev = positions[key.toId()][trader].leverage;
+                uint8 lev = positions[positionId].leverage;
                 if (lev >= 10) {
-                    uint256 collUsd = positionCollateralUSD[key.toId()][trader];
+                    uint256 collUsd = positionCollateralUSD[positionId];
                     uint256 debtUsd = _usdValueOf(Currency.unwrap(borrowedToken), borrow);
                     if (collUsd > 0 && debtUsd > 0 && EswapMarginLib.isLiquidatable(collUsd, debtUsd, lev)) {
                         revert PositionOpensLiquidatable();

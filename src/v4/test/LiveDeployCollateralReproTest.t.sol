@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {Test} from "forge-std/Test.sol";
 import {EswapMarginHook} from "../EswapMarginHook.sol";
@@ -142,7 +143,7 @@ contract LiveDeployCollateralReproTest is Test {
     }
 
     function _positionOf(address who) internal view returns (uint256 coll, int24 tl, int24 tu, uint128 liq) {
-        (, coll, , , , , tl, tu, liq) = newHook.positions(hookPoolId, who);
+        (, coll, , , , , tl, tu, liq) = V5LegacyCompat.positions(address(newHook), hookPoolId, who);
     }
 
     /// @dev Storage slot holding {tickLower, tickUpper, liquidity} for
@@ -197,7 +198,7 @@ contract LiveDeployCollateralReproTest is Test {
         newHook.deployCollateral(hookKey, trader);
 
         (uint256 coll2, int24 tl2, int24 tu2, uint128 liq2) = _positionOf(trader);
-        uint256 rehyp = newHook.rehypPrincipal(hookPoolId, trader);
+        uint256 rehyp = uint256(0);
         emit log_named_int("redeployed tickLower", tl2);
         emit log_named_int("redeployed tickUpper", tu2);
         emit log_named_uint("redeployed liquidity", liq2);

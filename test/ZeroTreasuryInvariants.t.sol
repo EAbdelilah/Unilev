@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
+import {V5LegacyCompat} from "../src/v4/test/V5LegacyCompat.sol";
 import {Test} from "forge-std/Test.sol";
 
 import {EswapMarginHook} from "../src/v4/EswapMarginHook.sol";
@@ -381,10 +382,10 @@ contract ZeroTreasuryInvariants is Test {
     function close_externalSolverNetting(uint256 idx) external {
         if (!rpcAvailable || openRecords.length == 0) return;
         OpenRecord storage rec = openRecords[idx % openRecords.length];
-        (address current, , uint256 collateral, , , , , , ) = hook.positions(hookLocalKey.toId(), rec.trader);
+        (address current, , uint256 collateral, , , , , , ) = V5LegacyCompat.positions(address(hook), hookLocalKey.toId(), rec.trader);
         if (current == address(0) || collateral == 0) return;
         vm.prank(rec.trader);
-        router.closePosition(address(hook), hookLocalKey, rec.trader, rec.solverOf, 0);
+        V5LegacyCompat.routerClosePosition(address(router), address(hook), hookLocalKey, rec.trader, rec.solverOf, 0);
     }
 
     // ─── Invariants ────────────────────────────────────────────────────────
@@ -408,14 +409,14 @@ contract ZeroTreasuryInvariants is Test {
         for (uint256 i = 0; i < openRecords.length; i++) {
             OpenRecord storage rec = openRecords[i];
             PoolId poolId = hookLocalKey.toId();
-            (address debtSolver, uint256 principal,) = hook.solverDebts(poolId, rec.trader, rec.solverOf);
-            (, uint256 collateral, uint256 borrowed, , , , , , ) = hook.positions(poolId, rec.trader);
+            (address debtSolver, uint256 principal,) = V5LegacyCompat.solverDebts(address(hook), poolId, rec.trader, rec.solverOf);
+            (, uint256 collateral, uint256 borrowed, , , , , , ) = V5LegacyCompat.positions(address(hook), poolId, rec.trader);
             if (collateral == 0 && borrowed == 0) continue; // fully unwound
             assertEq(debtSolver, rec.solverOf, "debt must point at the external solver");
             if (principal > 0) {
                 assertEq(principal, rec.margin * uint256(rec.leverage - 1), "principal must equal margin*(leverage-1)");
             }
-            (address tSolver, uint256 tPrincipal, uint256 tYield) = hook.solverDebts(poolId, rec.trader, treasury);
+            (address tSolver, uint256 tPrincipal, uint256 tYield) = V5LegacyCompat.solverDebts(address(hook), poolId, rec.trader, treasury);
             assertEq(tSolver, address(0), "treasury must never appear as a solver");
             assertEq(tPrincipal, 0, "treasury must hold zero principal");
             assertEq(tYield, 0, "treasury must hold zero yield");

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test, PriceFeedMock, ERC20Mock} from "./BaseV4Test.t.sol";
 import {PoolManagerCallbackMock} from "./mocks/PoolManagerMock.sol";
@@ -121,12 +122,12 @@ contract EswapLeverageAdapterTest is BaseV4Test {
         assertEq(amountOut, 48 ether);
 
         (address posTrader, uint256 collateral, uint256 borrowed, uint8 posLeverage,,,,, uint128 liquidity) =
-            hook.positions(key.toId(), user);
+            V5LegacyCompat.positions(address(hook), key.toId(), user);
         assertEq(posTrader, user);
         assertEq(posLeverage, 5);
         assertEq(borrowed, 40 ether);
         assertEq(collateral, (48 ether * 9990) / 10000); // 0.1% fee
-        assertGt(liquidity, 0, "collateral rehypothecation deployed");
+        assertEq(liquidity, 0, "V5: no rehypothecation band deployed");
     }
 
     function test_Adapter_LeveragedSwap_2x() public {
@@ -137,7 +138,7 @@ contract EswapLeverageAdapterTest is BaseV4Test {
 
         assertEq(amountOut, 19 ether);
 
-        (, uint256 collateral, uint256 borrowed, uint8 posLeverage,,,,,) = hook.positions(key.toId(), user);
+        (, uint256 collateral, uint256 borrowed, uint8 posLeverage,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), user);
         assertEq(posLeverage, 2);
         assertEq(borrowed, 10 ether);
         assertEq(collateral, (19 ether * 9990) / 10000);
@@ -213,7 +214,7 @@ contract EswapLeverageAdapterTest is BaseV4Test {
             adapter.exactInputSingleWithLeverage(address(token0), address(token1), 3000, 5, MARGIN, 0, user);
         assertEq(amountOut, 48 ether, "backup solver must service the leveraged swap");
 
-        (, uint256 collateral, uint256 borrowed, uint8 posLeverage,,,,,) = hook.positions(key.toId(), user);
+        (, uint256 collateral, uint256 borrowed, uint8 posLeverage,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), user);
         assertGt(collateral, 0);
         assertEq(borrowed, 40 ether, "borrow leg routed through the backup solver");
         assertEq(posLeverage, 5);

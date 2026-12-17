@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import "forge-std/Test.sol";
 import {EswapMarginHook} from "../EswapMarginHook.sol";
@@ -188,10 +189,10 @@ contract EswapUnichainForkTest is Test {
         vm.stopPrank();
 
         // Verify position was created, is a LONG (base = WETH), and collateral is WETH
-        (,,, uint8 leverage, bool isLong,,,,) = hook.positions(key.toId(), trader);
+        (,,, uint8 leverage, bool isLong,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertEq(leverage, 5);
         assertTrue(isLong);
-        (Currency collateral,) = hook.positionCurrencies(key, trader);
+        (Currency collateral,) = V5LegacyCompat.positionCurrencies(address(hook), key, trader);
         assertEq(Currency.unwrap(collateral), UNICHAIN_WETH);
     }
 }

@@ -111,7 +111,7 @@ contract EswapAtomicMarginTest is BaseV4Test {
         token1.mint(address(atomicManager), 10000 ether);
     }
 
-    function test_AtomicMarginTrade_Profitable_5xLeverage() public {
+    function test_AtomicMarginTrade_Disabled_5xLeverage() public {
         address trader = address(0xABC);
         uint256 borrowAmount = 10 ether; // 5x leverage on a 2 ether trade equivalent with 0 upfront capital
 
@@ -130,19 +130,14 @@ contract EswapAtomicMarginTest is BaseV4Test {
             key: key, standardPoolKey: standardPoolKey, zeroForOne: true, borrowAmount: borrowAmount, minProfit: 1 ether
         });
 
-        uint256 balanceBefore = token0.balanceOf(trader);
-
+        // Atomic margin is disabled in EswapRouterExt until a second-leg hookData
+        // authorization flow is specified. Entry must revert before any leg runs.
         vm.prank(trader);
-        uint256 profit = ext.atomicMarginTrade(params);
-
-        uint256 balanceAfter = token0.balanceOf(trader);
-
-        // Trader started with 0 capital, ended with exactly 3 ether profit!
-        assertEq(profit, 3 ether);
-        assertEq(balanceAfter - balanceBefore, 3 ether);
+        vm.expectRevert(EswapRouterExt.UnsupportedFeature.selector);
+        ext.atomicMarginTrade(params);
     }
 
-    function test_AtomicMarginTrade_Profitable_10xLeverage() public {
+    function test_AtomicMarginTrade_Disabled_10xLeverage() public {
         address trader = address(0xDEF);
         uint256 borrowAmount = 100 ether; // 10x leverage on a 10 ether trade equivalent with 0 upfront capital
 
@@ -161,16 +156,9 @@ contract EswapAtomicMarginTest is BaseV4Test {
             key: key, standardPoolKey: standardPoolKey, zeroForOne: true, borrowAmount: borrowAmount, minProfit: 5 ether
         });
 
-        uint256 balanceBefore = token0.balanceOf(trader);
-
         vm.prank(trader);
-        uint256 profit = ext.atomicMarginTrade(params);
-
-        uint256 balanceAfter = token0.balanceOf(trader);
-
-        // Trader ended with exactly 35 ether profit with absolutely 0 capital!
-        assertEq(profit, 35 ether);
-        assertEq(balanceAfter - balanceBefore, 35 ether);
+        vm.expectRevert(EswapRouterExt.UnsupportedFeature.selector);
+        ext.atomicMarginTrade(params);
     }
 
     function test_AtomicMarginTrade_RevertsWhenUnprofitable() public {
@@ -196,9 +184,9 @@ contract EswapAtomicMarginTest is BaseV4Test {
             minProfit: 0.1 ether
         });
 
-        // The transaction must revert to fully protect the trader from any loss or balance reduction
+        // Disabled entry point: reverts before the unprofitability check is reached.
         vm.prank(trader);
-        vm.expectRevert("Atomic margin trade unprofitable");
+        vm.expectRevert(EswapRouterExt.UnsupportedFeature.selector);
         ext.atomicMarginTrade(params);
     }
 }

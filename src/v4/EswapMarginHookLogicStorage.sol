@@ -49,6 +49,7 @@ abstract contract EswapMarginHookLogicStorage {
 
     // ─── Structs (must match EswapMarginHook) ─────────────────────────────────
     struct Position {
+        PoolId poolId;
         address trader;
         uint256 collateralAmount;
         uint256 borrowedAmount;
@@ -115,10 +116,6 @@ abstract contract EswapMarginHookLogicStorage {
     // [AUDIT CRIT-04] Reject a partial liquidation whose surviving position
     // would still be liquidatable (drip-drain of cover bonus + reward).
     error PartialLiquidationLeavesUnhealthyPosition();
-    // [P1#6] Yield-bearing insurance fund staking
-    error NothingToStake();
-    error NothingToUnstake();
-    error StakeCapExceeded();
     /// @dev [AUDIT F-03] The unwind swap returned materially less than the
     ///      oracle value of the collateral it sold.
     error UnwindBelowOracleFloor(uint256 receivedUsd, uint256 floorUsd);
@@ -139,25 +136,13 @@ abstract contract EswapMarginHookLogicStorage {
     event MultiPoolMarginOpened(
         PoolId indexed poolId, address indexed trader, uint8 leverage, uint256 marginAmount, uint256 boughtAmount
     );
-    event InsuranceStaked(
-        PoolId indexed poolId,
-        Currency currency0,
-        uint256 funded0,
-        Currency currency1,
-        uint256 funded1,
-        uint128 liquidity
-    );
-    event InsuranceUnstaked(
-        PoolId indexed poolId,
-        Currency currency0,
-        uint256 returned0,
-        Currency currency1,
-        uint256 returned1,
-        uint128 liquidity
-    );
     event ResidueSwept(Currency indexed currency, address indexed to, uint256 amount);
     event EmergencyPauseToggled(bool indexed paused);
     event BadDebtRecorded(Currency indexed currency, uint256 amount);
+    event SolverFeeShareSet(uint256 bps);
+    event SolverFeePendingRecorded(uint256 indexed positionId, Currency indexed currency, uint256 amount);
+    event SolverFeeCredited(uint256 indexed positionId, address indexed solver, Currency indexed currency, uint256 amount);
+    event SolverFeeClaimed(address indexed solver, Currency indexed currency, address indexed to, uint256 amount);
     event BadDebtRepaid(Currency indexed currency, uint256 amount);
     event PositionPartiallyLiquidated(
         PoolId indexed poolId,
@@ -186,12 +171,11 @@ abstract contract EswapMarginHookLogicStorage {
 
     // ─── Storage layout (MUST mirror EswapMarginHook exactly) ──────────────────
     mapping(PoolId => bool) public isAuthorizedPool;
-    mapping(PoolId => mapping(address => Position)) public positions;
-
-    /// @dev Raw principal (in the collateral currency) currently rehypothecated
-    ///      as the LP band for a position. When the band is removed, LP proceeds
-    ///      beyond this principal (the accrued fees) are paid to the solver.
-    mapping(PoolId => mapping(address => uint256)) public rehypPrincipal;
+    // V5: positionId-keyed (ERC-721 ownership). Rehypothecation removed.
+    mapping(uint256 => Position) public positions;
+    uint256 public nextPositionId;
+    address public positionNft;
+    mapping(PoolId => mapping(address => uint256)) public latestPositionId; // convenience
     mapping(PoolId => PoolKey) public standardPoolKeys;
     mapping(Currency => bool) public isCurrencyRegistered;
     Currency[] public registeredCurrencies;
@@ -203,8 +187,9 @@ abstract contract EswapMarginHookLogicStorage {
     mapping(PoolId => uint160) public lastOraclePrice;
     mapping(address => uint8) public tokenDecimals;
     mapping(PoolId => Currency) public baseCurrency;
-    mapping(PoolId => mapping(address => mapping(address => SolverDebt))) public solverDebts;
-    mapping(PoolId => mapping(address => address)) public positionSolver;
+    // V5: positionId-keyed
+    mapping(uint256 => mapping(address => SolverDebt)) public solverDebts;
+    mapping(uint256 => address) public positionSolver;
     address public owner;
     address public router;
     mapping(Currency => uint256) public insuranceFund;
@@ -214,7 +199,8 @@ abstract contract EswapMarginHookLogicStorage {
     mapping(address => uint256) public addressProtocolFeeBps;
     uint256 public totalOpenInterestUSD;
     uint256 public totalCollateralUSDRunning;
-    mapping(PoolId => mapping(address => uint256)) public positionCollateralUSD;
+    // V5: positionId-keyed
+    mapping(uint256 => uint256) public positionCollateralUSD;
     bool public requireTwapOracle;
     bool public emergencyPaused;
     uint256 public pauseExpiry;
@@ -236,17 +222,12 @@ abstract contract EswapMarginHookLogicStorage {
     bool public requireStandardPoolKey;
     // [FIX C-9] Per-currency cooldown for withdrawInsuranceFund (1 withdrawal/day).
     mapping(Currency => uint256) public lastInsuranceWithdrawal;
-    // [P1#6] Yield-bearing insurance: idle insurance claims staked as full-range
-    // LP liquidity in the deep standard pool accrue swap fees. Ledgers keep the
-    // staked share bounded (INSURANCE_STAKE_MAX_BPS) so shortfall coverage always
-    // has claim-backed funds available.
-    mapping(PoolId => uint128) public insuranceStakedLiquidity;
-    mapping(Currency => uint256) public insuranceStaked;
-    mapping(PoolId => mapping(Currency => uint256)) public insuranceStakedInPool;
-    // [P1#6] Band anchors persisted at stake time so unstake burns the exact LP
-    // position even after the price moves.
-    mapping(PoolId => int24) public insuranceTickLower;
-    mapping(PoolId => int24) public insuranceTickUpper;
+
+    // V5: solver fee share (percentage of protocol fee earned on open, pull-claim)
+    uint256 public solverFeeShareBps; // default set in initialize/config; cap 10000
+    mapping(address => mapping(uint256 => uint256)) internal solverFeeClaimable; // solver => currencyId => amount
+    mapping(uint256 => uint256) public pendingSolverFee; // positionId => amount
+    mapping(uint256 => uint256) public pendingSolverFeeCurrencyId; // positionId => currencyId (0 = none)
     // [P2#8] Optional direct liquidator incentive: bps of the post-solver
     // liquidation surplus paid DIRECTLY to the liquidator (debt currency) before
     // the insurance credit/trader payout. 0 by default (insurance-only routing,
@@ -268,10 +249,8 @@ abstract contract EswapMarginHookLogicStorage {
     // constructor. Appended AFTER `logic2` so every existing slot is unchanged.
     uint256 internal insuranceCoverageBps;
 
-    // [LIVENESS] Bumped on every new position open for (pool, trader). A settlement
-    // records the value it saw when it filled; a later bump proves that position
-    // has since closed, because a new open requires the previous one to be gone.
-    mapping(PoolId => mapping(address => uint256)) internal positionEpoch;
+    // [LIVENESS] Bumped on every new position open. V5: keyed by positionId.
+    mapping(uint256 => uint256) internal positionEpochById;
 
     // ─── [AUDIT F-05/F-08] Appended state (every earlier slot unchanged) ──────
 
@@ -311,6 +290,15 @@ abstract contract EswapMarginHookLogicStorage {
     ///      Appended LAST (after pendingOwner) to preserve layout. Prevents
     ///      settlement from spending raw tokens that belong to credited payouts.
     mapping(Currency => uint256) internal payoutCreditsTotal;
+    // V5: monotonic source so a reopened position never reuses an epoch.
+    uint256 internal positionEpochCounter;
+    // V5: the ACTUAL pool key a position was opened with, so accounting-only
+    // pools (no standard execution pool registered) can still be valued,
+    // closed and liquidated by positionId.
+    mapping(PoolId => PoolKey) internal positionPoolKeys;
+    // Solver-earned protocol-fee share (pending + claimable). Reserved out of
+    // sweepable residue so the owner can never sweep what the solver is owed.
+    mapping(Currency => uint256) internal solverFeesReserved;
 
     bytes32 constant TRADER_BASE = keccak256("TRADER");
     bytes32 constant BORROW_BASE = keccak256("BORROW");
@@ -320,8 +308,6 @@ abstract contract EswapMarginHookLogicStorage {
     uint256 public constant LIQUIDATION_COVER_BPS = 500;
     uint256 public constant MIN_COLLATERAL = 0.01 ether;
     uint256 public constant MAX_PAUSE_DURATION = 72 hours;
-    uint256 public constant INSURANCE_STAKE_MAX_BPS = 5000;
-    int24 public constant INSURANCE_STAKE_RANGE_SPACINGS = 10;
     /// @dev [AUDIT F-05] Extra maintenance-threshold buffer applied when the
     ///      health check had to fall back to the cached oracle mark. Widens the
     ///      liquidation band by 5 pts of collateralisation instead of disabling
@@ -338,8 +324,6 @@ abstract contract EswapMarginHookLogicStorage {
     ///      share of the post-solver surplus so liquidation liveness does not
     ///      depend on a permissioned team keeper. Event-driven, so 0% carry holds.
     uint256 internal constant LIQUIDATOR_MIN_INCENTIVE_BPS = 50;
-    uint256 internal constant INSURANCE_STAKE_TAG = uint256(keccak256("INSURANCE_STAKE"));
-    uint256 internal constant INSURANCE_UNSTAKE_TAG = uint256(keccak256("INSURANCE_UNSTAKE"));
     uint256 internal constant DEPLOY_TAG = uint256(keccak256("DEPLOY_COLLATERAL"));
 
     IPriceFeedLogic public immutable priceFeed;

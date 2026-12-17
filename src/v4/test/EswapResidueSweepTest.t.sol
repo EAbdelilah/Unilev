@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test, PriceFeedMock, ERC20Mock} from "./BaseV4Test.t.sol";
 import {EswapMarginHook} from "../EswapMarginHook.sol";
@@ -55,7 +56,7 @@ contract EswapResidueSweepTest is BaseV4Test {
             BalanceDeltaLibrary.toBalanceDelta(int128(-int256(margin * L)), int128(int256(bought))),
             data
         );
-        (, principal,,,,,,,) = hook.positions(key.toId(), t);
+        (, principal,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), t);
     }
 
     function _held(Currency c) internal view returns (uint256) {
@@ -114,8 +115,12 @@ contract EswapResidueSweepTest is BaseV4Test {
         // only moves claims on explicit take().
         manager.take(key.currency1, address(hook), bought);
 
-        // The open fee is fully accounted for as protocol revenue.
-        assertEq(hook.protocolFees(key.currency1), bought - principal, "fee ledgered");
+        // The open fee is fully accounted for: half as protocol revenue and half
+        // as the financing solver's pending share (V5 solverFeeShareBps = 5000).
+        uint256 openFee = bought - principal;
+        assertEq(hook.protocolFees(key.currency1), openFee / 2, "fee ledgered (protocol half)");
+        uint256 pid = V5LegacyCompat.positionId(address(hook), key, t);
+        assertEq(hook.pendingSolverFee(pid), openFee - openFee / 2, "solver share pending");
         assertEq(_sweepable(key.currency1), 0, "no untracked residue after open");
 
         // Wei-level dust (rounding/donation) is the ONLY sweepable class.

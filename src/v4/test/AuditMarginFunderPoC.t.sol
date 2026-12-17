@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {Test} from "forge-std/Test.sol";
 import {EswapMarginHook} from "../EswapMarginHook.sol";
@@ -105,7 +106,7 @@ contract AuditMarginFunderPoC is BaseV4Test {
         router.swapMultiPoolForSolverFunded(_attackParams(), attacker, victim);
 
         assertEq(token0.balanceOf(victim), victimBefore, "victim margin untouched");
-        (address posTrader,,,,,,,,) = hook.positions(key.toId(), attacker);
+        (address posTrader,,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), attacker);
         assertEq(posTrader, address(0), "no position was opened for the attacker");
     }
 
@@ -119,7 +120,7 @@ contract AuditMarginFunderPoC is BaseV4Test {
         vm.prank(attacker);
         router.swapMultiPoolForSolverFunded(_attackParams(), attacker, attacker);
 
-        (address posTrader,,,,,,,,) = hook.positions(key.toId(), attacker);
+        (address posTrader,,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), attacker);
         assertEq(posTrader, attacker, "own-margin open still works");
     }
 
@@ -160,7 +161,7 @@ contract AuditMarginFunderPoC is BaseV4Test {
         router.setSettlementWhitelist(relay, true);
         vm.prank(relay);
         router.swapMultiPoolForSolverFunded(_attackParams(), attacker, relay);
-        (address posTrader,,,,,,,,) = hook.positions(key.toId(), attacker);
+        (address posTrader,,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), attacker);
         assertEq(posTrader, attacker, "whitelisted settlement credits the bound trader");
 
         // Revoked: the gate is restored.

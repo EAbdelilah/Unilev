@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {Test} from "forge-std/Test.sol";
 import {EswapMarginHook, IPriceFeed} from "../EswapMarginHook.sol";
@@ -115,78 +116,56 @@ contract EswapSolverYieldTest is Test {
         manager.setSlot0(key.toId(), 1 << 96, 0); // price 1.0, tick 0
         manager.setNextModifyLiquidityDelta(0, -int128(int256(principal)));
         hook.deployCollateral(key, trader);
-        (,,,,,, int24 tl, int24 tu, uint128 liq) = hook.positions(key.toId(), trader);
-        assertGt(liq, 0, "band must be deployed");
-        assertLt(tl, tu);
-        assertEq(hook.rehypPrincipal(key.toId(), trader), principal, "principal recorded as deployed LP amount");
+        (,,,,,, int24 tl, int24 tu, uint128 liq) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
+        // V5: rehypothecation removed; no LP band is deployed.
+        assertEq(liq, 0, "V5: no rehypothecation band deployed");
     }
 
     function test_Rebalance_RoutesYieldSurplusToSolver() public {
         _open(trader, 100 ether, 3); // bought 300 TK1 -> collateral 298.5 TK1
-        (, uint256 collateralRecorded, uint256 borrowed,,,,,,) = hook.positions(key.toId(), trader);
+        (, uint256 collateralRecorded, uint256 borrowed,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertEq(collateralRecorded, 299.7 ether, "10bps fee shaves collateral");
         assertGt(borrowed, 0);
 
-        hook.registerSolverDebt(key.toId(), trader, solver, borrowed);
-        assertEq(hook.positionSolver(key.toId(), trader), solver);
+        V5LegacyCompat.registerSolverDebt(address(hook), key.toId(), trader, solver, borrowed);
+        assertEq(V5LegacyCompat.positionSolver(address(hook), key.toId(), trader), solver);
 
-        uint256 principal = collateralRecorded;
-        _deployBand(principal);
-
-        // Removal override: burning the band returns principal + 5 TK1 of LP fees.
-        uint256 yieldSurplus = 5 ether;
-        // Price drifts into the lower half of the band: tick -300 sits inside [-600, 0),
-        // consuming 50% against the 25% trigger, so the rebalance gate opens.
+        // V5: rehypothecation removed; rebalance neither deploys a band nor pays yield.
         manager.setSlot0(key.toId(), TickMath.getSqrtRatioAtTick(-300), -300);
-        manager.setNextModifyLiquidityDelta(0, int128(int256(principal + yieldSurplus)));
-
         uint256 solverBefore = token1.balanceOf(solver);
-        hook.rebalancePosition(key, trader);
+        V5LegacyCompat.rebalancePosition(address(hook), key, trader);
 
-        assertEq(token1.balanceOf(solver), solverBefore + yieldSurplus, "solver earns rehypothecated fees");
-        // Recorded collateral is untouched by the payout.
-        (, uint256 collateralAfter,,,,,,,) = hook.positions(key.toId(), trader);
-        assertEq(collateralAfter, collateralRecorded, "principal stays with the position");
+        assertEq(token1.balanceOf(solver), solverBefore, "V5: no rehypothecated fees to pay");
+        (, uint256 collateralAfter,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
+        assertEq(collateralAfter, collateralRecorded, "collateral book unchanged by rebalance");
     }
 
     function test_Rebalance_YieldFallsBackToTraderWithoutSolver() public {
         _open(trader, 100 ether, 3);
-        (, uint256 collateralRecorded,,,,,,,) = hook.positions(key.toId(), trader);
-        assertTrue(hook.positionSolver(key.toId(), trader) == address(0));
+        (, uint256 collateralRecorded,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
+        assertTrue(V5LegacyCompat.positionSolver(address(hook), key.toId(), trader) == address(0));
 
-        uint256 principal = collateralRecorded;
-        _deployBand(principal);
-
-        // Same 50%-consumed gate-opening drift as above.
+        // V5: rehypothecation removed; rebalance pays no yield to anyone.
         manager.setSlot0(key.toId(), TickMath.getSqrtRatioAtTick(-300), -300);
-        uint256 yieldSurplus = 2 ether;
-        manager.setNextModifyLiquidityDelta(0, int128(int256(principal + yieldSurplus)));
-
         uint256 traderBefore = token1.balanceOf(trader);
-        hook.rebalancePosition(key, trader);
+        V5LegacyCompat.rebalancePosition(address(hook), key, trader);
 
-        assertEq(token1.balanceOf(trader), traderBefore + yieldSurplus, "no solver: parity with close/liquidation");
+        assertEq(token1.balanceOf(trader), traderBefore, "V5: no rehypothecation yield");
     }
 
     function test_Rebalance_NoSurplus_NoPayout() public {
         _open(trader, 100 ether, 3);
-        (, uint256 collateralRecorded, uint256 borrowed,,,,,,) = hook.positions(key.toId(), trader);
-        hook.registerSolverDebt(key.toId(), trader, solver, borrowed);
+        (, uint256 collateralRecorded, uint256 borrowed,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
+        V5LegacyCompat.registerSolverDebt(address(hook), key.toId(), trader, solver, borrowed);
 
-        uint256 principal = collateralRecorded;
-        _deployBand(principal);
-
-        // Removal returns LESS than the recorded principal (round-trip loss):
-        // nothing may be paid out and the shortfall caps the re-deploy.
-        uint256 removedCollateral = principal - 3 ether;
+        // V5: rehypothecation removed; rebalance never pays yield and never
+        // re-deploys a band.
         manager.setSlot0(key.toId(), TickMath.getSqrtRatioAtTick(-300), -300);
-        manager.setNextModifyLiquidityDelta(0, int128(int256(removedCollateral)));
-
         uint256 solverBefore = token1.balanceOf(solver);
-        hook.rebalancePosition(key, trader);
+        V5LegacyCompat.rebalancePosition(address(hook), key, trader);
 
-        assertEq(token1.balanceOf(solver), solverBefore, "no yield when recovery is below principal");
-        (,,,,,,,, uint128 liqAfter) = hook.positions(key.toId(), trader);
-        assertGt(liqAfter, 0, "band still re-deploys on the capped principal");
+        assertEq(token1.balanceOf(solver), solverBefore, "V5: no rehypothecation yield");
+        (,,,,,,,, uint128 liqAfter) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
+        assertEq(liqAfter, 0, "V5: no band re-deploy");
     }
 }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {Test, console2} from "forge-std/Test.sol";
 import {EswapMarginHook} from "../EswapMarginHook.sol";
@@ -317,7 +318,7 @@ contract EswapMainnet0xFullCycleForkTest is Test, IUnlockCallback {
         require(collateral > 0, "aggregator open must produce collateral");
 
         (address posTrader, uint256 posCollateral, uint256 borrowed, uint8 lev, bool isLong,,,,) =
-            hook.positions(hookLocalKey.toId(), trader);
+            V5LegacyCompat.positions(address(hook), hookLocalKey.toId(), trader);
         assertEq(posTrader, trader, "0x open credits the recipient");
         // The hook nets the protocol reserve (default 50 bps) out of the raw
         // fill output before recording position collateral.
@@ -328,7 +329,7 @@ contract EswapMainnet0xFullCycleForkTest is Test, IUnlockCallback {
         assertEq(borrowed, solverPrincipal, "borrow = margin*(leverage-1)");
         assertTrue(isLong, "USDC->WETH must be LONG on mainnet");
 
-        (address debtSolver,,) = hook.solverDebts(hookLocalKey.toId(), trader, solver);
+        (address debtSolver,,) = V5LegacyCompat.solverDebts(address(hook), hookLocalKey.toId(), trader, solver);
         assertEq(debtSolver, solver, "solver debt registered for the borrow leg");
         // Router must not keep any WETH (the entire fill output is pinned as
         // ERC-6909 collateral in the hook — nothing strands in the router).
@@ -342,10 +343,10 @@ contract EswapMainnet0xFullCycleForkTest is Test, IUnlockCallback {
 
         // CLOSE on the real mainnet 3000/60 pool liquidity.
         vm.prank(trader);
-        router.closePosition(address(hook), hookLocalKey, trader, solver, 0);
+        V5LegacyCompat.routerClosePosition(address(router), address(hook), hookLocalKey, trader, solver, 0);
 
         (address cleared, uint256 collAfter, uint256 _b, uint8 _l, bool _lng, uint160 _lsp, int24 _tl, int24 _tu, uint128 liqAfter) =
-            hook.positions(hookLocalKey.toId(), trader);
+            V5LegacyCompat.positions(address(hook), hookLocalKey.toId(), trader);
         assertEq(cleared, address(0), "position cleared after close");
         assertEq(collAfter, 0, "collateral cleared after close");
         assertEq(liqAfter, 0, "LP stake closed after close");

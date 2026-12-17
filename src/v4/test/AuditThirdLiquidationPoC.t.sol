@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test, PriceFeedMock, ERC20Mock} from "./BaseV4Test.t.sol";
 import {PoolManagerCallbackMock} from "./mocks/PoolManagerMock.sol";
@@ -97,7 +98,7 @@ contract AuditThirdLiquidationPoC is BaseV4Test {
         );
         manager.mint(address(hook), uint256(uint160(address(token1))), 28 ether * 2);
         vm.prank(address(router));
-        hook.registerSolverDebt(key.toId(), address(this), solver, 20 ether);
+        V5LegacyCompat.registerSolverDebt(address(hook), key.toId(), address(this), solver, 20 ether);
     }
 
     function _makeLiquidatable() internal {
@@ -125,7 +126,7 @@ contract AuditThirdLiquidationPoC is BaseV4Test {
 
         vm.prank(liquidator);
         vm.expectRevert();
-        router.liquidate(address(hook), key, address(this), 0);
+        V5LegacyCompat.routerLiquidate(address(router), address(hook), key, address(this), 0);
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -162,7 +163,7 @@ contract AuditThirdLiquidationPoC is BaseV4Test {
         );
         manager.mint(address(hook2), uint256(uint160(address(token1))), 28 ether * 2);
         vm.prank(address(router));
-        hook2.registerSolverDebt(key2.toId(), address(this), solver, 20 ether);
+        V5LegacyCompat.registerSolverDebt(address(hook2), key2.toId(), address(this), solver, 20 ether);
 
         // Crash price
         ff.setPrice(address(token0), 1e18);
@@ -182,9 +183,9 @@ contract AuditThirdLiquidationPoC is BaseV4Test {
         // Kill the feed
         ff.setDown(true);
 
-        (address tr, uint256 coll, uint256 borr, uint8 lev, bool isLong,,,,) = hook2.positions(key2.toId(), address(this));
+        (address tr, uint256 coll, uint256 borr, uint8 lev, bool isLong,,,,) = V5LegacyCompat.positions(address(hook2), key2.toId(), address(this));
         assertTrue(hook2.isLiquidatable(
-            EswapMarginHook.Position(tr, coll, borr, lev, isLong, 0, 0, 0, 0), key2
+            EswapMarginHook.Position(key2.toId(), tr, coll, borr, lev, isLong, 0, 0, 0, 0), key2
         ), "liquidatable via cache");
 
         token0.mint(address(hook2), 50 ether);
@@ -192,7 +193,7 @@ contract AuditThirdLiquidationPoC is BaseV4Test {
         manager.setNextSwapDelta(30 ether, -28 ether);
 
         vm.prank(liquidator);
-        router.liquidate(address(hook2), key2, address(this), 0);
+        V5LegacyCompat.routerLiquidate(address(router), address(hook2), key2, address(this), 0);
     }
 
     // ─────────────────────────────────────────────────────────────────────────

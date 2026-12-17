@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {Test, console2} from "forge-std/Test.sol";
 import {EswapMarginHook} from "../EswapMarginHook.sol";
@@ -304,14 +305,14 @@ contract EswapSepoliaLiveStackReplay is Test, IUnlockCallback {
         adapter.exactInputSingleWithLeverage(SEPOLIA_USDC, SEPOLIA_WETH, 3000, leverage, margin, minOut, trader);
 
         (address posTrader, uint256 collateral, uint256 borrowed, uint8 lev, bool isLong,,,,) =
-            hook.positions(hookLocalKey.toId(), trader);
+            V5LegacyCompat.positions(address(hook), hookLocalKey.toId(), trader);
         assertEq(posTrader, trader, "aggregator open credits the recipient");
         assertGt(collateral, 0, "collateral minted");
         assertEq(lev, leverage, "leverage mismatch");
         assertEq(borrowed, margin * uint256(leverage - 1), "borrow = margin*(leverage-1)");
         assertTrue(isLong, "USDC->WETH must be LONG");
 
-        (address debtSolver,,) = hook.solverDebts(hookLocalKey.toId(), trader, SOLVER);
+        (address debtSolver,,) = V5LegacyCompat.solverDebts(address(hook), hookLocalKey.toId(), trader, SOLVER);
         assertEq(debtSolver, SOLVER, "solver debt registered");
     }
 
@@ -338,7 +339,7 @@ contract EswapSepoliaLiveStackReplay is Test, IUnlockCallback {
         assertEq(recovered, owner, "recovered owner must equal signer");
 
         (address posTrader, uint256 collateral, uint256 borrowed, uint8 lev,,,,,) =
-            hook.positions(hookLocalKey.toId(), owner);
+            V5LegacyCompat.positions(address(hook), hookLocalKey.toId(), owner);
         assertEq(posTrader, owner, "CoW fill credits the order owner");
         assertGt(collateral, 0, "collateral minted");
         assertEq(lev, leverage);
@@ -375,7 +376,7 @@ contract EswapSepoliaLiveStackReplay is Test, IUnlockCallback {
         adapter.exactInputSingleWithLeverage(SEPOLIA_USDC, SEPOLIA_WETH, 3000, leverage, margin, minOut, trader);
 
         (address posTrader, uint256 collateral, uint256 borrowed, uint8 lev, bool isLong,,,,) =
-            hook.positions(hookLocalKey.toId(), trader);
+            V5LegacyCompat.positions(address(hook), hookLocalKey.toId(), trader);
         assertEq(posTrader, trader, "aggregator open credits the recipient");
         assertGt(collateral, 0, "collateral minted");
         assertEq(lev, leverage, "leverage mismatch");
@@ -387,10 +388,10 @@ contract EswapSepoliaLiveStackReplay is Test, IUnlockCallback {
 
         // Close: only the trader may close their own position (router C-1 rule).
         vm.prank(trader);
-        router.closePosition(address(hook), hookLocalKey, trader, SOLVER, 0);
+        V5LegacyCompat.routerClosePosition(address(router), address(hook), hookLocalKey, trader, SOLVER, 0);
 
         (address cleared, uint256 collAfter, uint256 _b, uint8 _l, bool _lng, uint160 _lsp, int24 _tl, int24 _tu, uint128 liqAfter) =
-            hook.positions(hookLocalKey.toId(), trader);
+            V5LegacyCompat.positions(address(hook), hookLocalKey.toId(), trader);
         assertEq(cleared, address(0), "position cleared after close");
         assertEq(collAfter, 0, "collateral cleared after close");
         assertEq(liqAfter, 0, "LP stake closed after close");
@@ -433,7 +434,7 @@ contract EswapSepoliaLiveStackReplay is Test, IUnlockCallback {
         assertEq(recovered, owner, "recovered owner must equal signer");
 
         (address posTrader, uint256 collateral, uint256 borrowed, uint8 lev, bool isLong,,,,) =
-            hook.positions(hookLocalKey.toId(), owner);
+            V5LegacyCompat.positions(address(hook), hookLocalKey.toId(), owner);
         assertEq(posTrader, owner, "CoW fill credits the order owner");
         assertGt(collateral, 0, "collateral minted");
         assertEq(lev, leverage);
@@ -444,10 +445,10 @@ contract EswapSepoliaLiveStackReplay is Test, IUnlockCallback {
 
         // Close as the order owner (trader).
         vm.prank(owner);
-        router.closePosition(address(hook), hookLocalKey, owner, SOLVER, 0);
+        V5LegacyCompat.routerClosePosition(address(router), address(hook), hookLocalKey, owner, SOLVER, 0);
 
         (address cleared, uint256 collAfter, uint256 _b2, uint8 _l2, bool _lng2, uint160 _lsp2, int24 _tl2, int24 _tu2, uint128 liqAfter) =
-            hook.positions(hookLocalKey.toId(), owner);
+            V5LegacyCompat.positions(address(hook), hookLocalKey.toId(), owner);
         assertEq(cleared, address(0), "position cleared after close");
         assertEq(collAfter, 0, "collateral cleared after close");
         assertEq(liqAfter, 0, "LP stake closed after close");

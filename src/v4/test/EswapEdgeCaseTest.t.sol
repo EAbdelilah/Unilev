@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test} from "./BaseV4Test.t.sol";
 import {EswapMarginHook} from "../EswapMarginHook.sol";
@@ -35,7 +36,7 @@ contract EswapEdgeCaseTest is BaseV4Test {
             BalanceDeltaLibrary.toBalanceDelta(200 ether, 190 ether),
             data
         );
-        (, uint256 c,, uint8 l,,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 c,, uint8 l,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertTrue(c > 0);
         assertEq(l, 1);
     }
@@ -80,7 +81,7 @@ contract EswapEdgeCaseTest is BaseV4Test {
             BalanceDeltaLibrary.toBalanceDelta(250000, 240000),
             data
         );
-        (, uint256 c,, uint8 l,,,,,) = hook.positions(key.toId(), address(this));
+        (, uint256 c,, uint8 l,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertTrue(c > 0);
         assertEq(l, 1);
     }

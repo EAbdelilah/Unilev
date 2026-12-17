@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test, PriceFeedMock, ERC20Mock} from "./BaseV4Test.t.sol";
 import {EswapMarginHook} from "../EswapMarginHook.sol";
@@ -70,7 +71,7 @@ contract EswapInsuranceStressTest is BaseV4Test {
         // For SHORT (zeroForOne=true): boughtAmount = delta.amount1() = bought.
         // Need 2× positionCollateral for _settleTransientDebt + _settle burns.
         manager.mint(address(hook), uint256(uint160(address(token1))), bought * 2);
-        (, collateral, borrow,,,,,,) = hook.positions(key.toId(), t);
+        (, collateral, borrow,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), t);
     }
 
     function _fund() internal view returns (uint256) {
@@ -97,7 +98,7 @@ contract EswapInsuranceStressTest is BaseV4Test {
         priceFeed.setPrice(address(token1), 0.5e18);
         manager.setNextSwapDelta(int128(uint128(R)), -int128(uint128(R)));
         uint256 before = _fund();
-        hook.executeLiquidation(key, t, 0, address(this));
+        V5LegacyCompat.executeLiquidation(address(hook), key, t, 0, address(this));
         delta = int256(_fund()) - int256(before);
 
         // [H-05b] Benign liquidations accrue 3% of the post-solver surplus to
@@ -177,11 +178,11 @@ contract EswapInsuranceStressTest is BaseV4Test {
 
     function _liquidateCascade(address[CASCADE_N] memory traders) internal {
         for (uint256 i = 0; i < CASCADE_N; i++) {
-            (, uint256 c,,,,,,,) = hook.positions(key.toId(), traders[i]);
+            (, uint256 c,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), traders[i]);
             uint256 R = (c * 50) / 100;
             priceFeed.setPrice(address(token1), 0.5e18);
             manager.setNextSwapDelta(int128(uint128(R)), -int128(uint128(R)));
-            hook.executeLiquidation(key, traders[i], 0, address(this));
+            V5LegacyCompat.executeLiquidation(address(hook), key, traders[i], 0, address(this));
         }
     }
 
@@ -209,22 +210,22 @@ contract EswapInsuranceStressTest is BaseV4Test {
         hook.seedInsuranceFund(key.currency0, seedNeeded - 1);
 
         for (uint256 i = 0; i < CASCADE_N - 1; i++) {
-            (, uint256 c,,,,,,,) = hook.positions(key.toId(), tradersB[i]);
+            (, uint256 c,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), tradersB[i]);
             uint256 R = (c * 50) / 100;
             priceFeed.setPrice(address(token1), 0.5e18);
             manager.setNextSwapDelta(int128(uint128(R)), -int128(uint128(R)));
-            hook.executeLiquidation(key, tradersB[i], 0, address(this));
+            V5LegacyCompat.executeLiquidation(address(hook), key, tradersB[i], 0, address(this));
         }
 
         // Final position: fund is one wei short of its shortfall.
-        (, uint256 cLast,,,,,,,) = hook.positions(key.toId(), tradersB[CASCADE_N - 1]);
+        (, uint256 cLast,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), tradersB[CASCADE_N - 1]);
         uint256 RLast = (cLast * 50) / 100;
         priceFeed.setPrice(address(token1), 0.5e18);
         manager.setNextSwapDelta(int128(uint128(RLast)), -int128(uint128(RLast)));
 
-        hook.executeLiquidation(key, tradersB[CASCADE_N - 1], 0, address(this));
+        V5LegacyCompat.executeLiquidation(address(hook), key, tradersB[CASCADE_N - 1], 0, address(this));
 
-        (, uint256 cFinal,,,,,,,) = hook.positions(key.toId(), tradersB[CASCADE_N - 1]);
+        (, uint256 cFinal,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), tradersB[CASCADE_N - 1]);
         assertEq(cFinal, 0, "final bag cleared despite 1 wei shortfall");
         assertEq(_fund(), 0, "insurance fully consumed");
         assertEq(hook.badDebt(key.currency0), 1 wei, "uncovered shortfall booked as bad debt");
@@ -248,7 +249,7 @@ contract EswapInsuranceStressTest is BaseV4Test {
         priceFeed.setPrice(address(token1), 0.5e18);
         manager.setNextSwapDelta(int128(uint128(R)), -int128(uint128(R)));
         uint256 before = _fund();
-        hook.executeLiquidation(key, t, 0, address(this));
+        V5LegacyCompat.executeLiquidation(address(hook), key, t, 0, address(this));
         uint256 accrued = _fund() - before;
 
         // [H-05b] benign liquidation ACCRUES: surplus * 300 bps.
@@ -275,7 +276,7 @@ contract EswapInsuranceStressTest is BaseV4Test {
         uint256 R2 = (c2 * 50) / 100;
         priceFeed.setPrice(address(token1), 0.5e18);
         manager.setNextSwapDelta(int128(uint128(R2)), -int128(uint128(R2)));
-        hook.executeLiquidation(key, t2, 0, address(this));
+        V5LegacyCompat.executeLiquidation(address(hook), key, t2, 0, address(this));
         assertLe(_fund(), 2, "fund drawn to dust, bag cleared");
         assertEq(hook.badDebt(key.currency0), 0, "seed + accrual covers the tail exactly");
     }

@@ -51,41 +51,9 @@
       "name": "addWatch",
       "inputs": [
         {
-          "name": "key",
-          "type": "tuple",
-          "internalType": "struct PoolKey",
-          "components": [
-            {
-              "name": "currency0",
-              "type": "address",
-              "internalType": "Currency"
-            },
-            {
-              "name": "currency1",
-              "type": "address",
-              "internalType": "Currency"
-            },
-            {
-              "name": "fee",
-              "type": "uint24",
-              "internalType": "uint24"
-            },
-            {
-              "name": "tickSpacing",
-              "type": "int24",
-              "internalType": "int24"
-            },
-            {
-              "name": "hooks",
-              "type": "address",
-              "internalType": "address"
-            }
-          ]
-        },
-        {
-          "name": "trader",
-          "type": "address",
-          "internalType": "address"
+          "name": "positionId",
+          "type": "uint256",
+          "internalType": "uint256"
         }
       ],
       "outputs": [],
@@ -96,7 +64,7 @@
       "name": "checkUpkeep",
       "inputs": [
         {
-          "name": "checkData",
+          "name": "",
           "type": "bytes",
           "internalType": "bytes"
         }
@@ -130,63 +98,12 @@
     },
     {
       "type": "function",
-      "name": "isPositionPriced",
-      "inputs": [
-        {
-          "name": "key",
-          "type": "tuple",
-          "internalType": "struct PoolKey",
-          "components": [
-            {
-              "name": "currency0",
-              "type": "address",
-              "internalType": "Currency"
-            },
-            {
-              "name": "currency1",
-              "type": "address",
-              "internalType": "Currency"
-            },
-            {
-              "name": "fee",
-              "type": "uint24",
-              "internalType": "uint24"
-            },
-            {
-              "name": "tickSpacing",
-              "type": "int24",
-              "internalType": "int24"
-            },
-            {
-              "name": "hooks",
-              "type": "address",
-              "internalType": "address"
-            }
-          ]
-        },
-        {
-          "name": "trader",
-          "type": "address",
-          "internalType": "address"
-        }
-      ],
-      "outputs": [
-        {
-          "name": "",
-          "type": "bool",
-          "internalType": "bool"
-        }
-      ],
-      "stateMutability": "view"
-    },
-    {
-      "type": "function",
       "name": "isWatched",
       "inputs": [
         {
           "name": "",
-          "type": "bytes32",
-          "internalType": "bytes32"
+          "type": "uint256",
+          "internalType": "uint256"
         }
       ],
       "outputs": [
@@ -203,63 +120,19 @@
       "name": "liquidate",
       "inputs": [
         {
-          "name": "key",
-          "type": "tuple",
-          "internalType": "struct PoolKey",
-          "components": [
-            {
-              "name": "currency0",
-              "type": "address",
-              "internalType": "Currency"
-            },
-            {
-              "name": "currency1",
-              "type": "address",
-              "internalType": "Currency"
-            },
-            {
-              "name": "fee",
-              "type": "uint24",
-              "internalType": "uint24"
-            },
-            {
-              "name": "tickSpacing",
-              "type": "int24",
-              "internalType": "int24"
-            },
-            {
-              "name": "hooks",
-              "type": "address",
-              "internalType": "address"
-            }
-          ]
-        },
-        {
-          "name": "trader",
-          "type": "address",
-          "internalType": "address"
+          "name": "positionId",
+          "type": "uint256",
+          "internalType": "uint256"
         }
       ],
-      "outputs": [
-        {
-          "name": "",
-          "type": "bool",
-          "internalType": "bool"
-        }
-      ],
+      "outputs": [],
       "stateMutability": "nonpayable"
     },
     {
       "type": "function",
       "name": "liquidateAll",
       "inputs": [],
-      "outputs": [
-        {
-          "name": "liquidated",
-          "type": "uint256[]",
-          "internalType": "uint256[]"
-        }
-      ],
+      "outputs": [],
       "stateMutability": "nonpayable"
     },
     {
@@ -293,41 +166,9 @@
       "name": "quoteMinAmountOut",
       "inputs": [
         {
-          "name": "key",
-          "type": "tuple",
-          "internalType": "struct PoolKey",
-          "components": [
-            {
-              "name": "currency0",
-              "type": "address",
-              "internalType": "Currency"
-            },
-            {
-              "name": "currency1",
-              "type": "address",
-              "internalType": "Currency"
-            },
-            {
-              "name": "fee",
-              "type": "uint24",
-              "internalType": "uint24"
-            },
-            {
-              "name": "tickSpacing",
-              "type": "int24",
-              "internalType": "int24"
-            },
-            {
-              "name": "hooks",
-              "type": "address",
-              "internalType": "address"
-            }
-          ]
-        },
-        {
-          "name": "trader",
-          "type": "address",
-          "internalType": "address"
+          "name": "positionId",
+          "type": "uint256",
+          "internalType": "uint256"
         }
       ],
       "outputs": [
@@ -344,41 +185,9 @@
       "name": "removeWatch",
       "inputs": [
         {
-          "name": "key",
-          "type": "tuple",
-          "internalType": "struct PoolKey",
-          "components": [
-            {
-              "name": "currency0",
-              "type": "address",
-              "internalType": "Currency"
-            },
-            {
-              "name": "currency1",
-              "type": "address",
-              "internalType": "Currency"
-            },
-            {
-              "name": "fee",
-              "type": "uint24",
-              "internalType": "uint24"
-            },
-            {
-              "name": "tickSpacing",
-              "type": "int24",
-              "internalType": "int24"
-            },
-            {
-              "name": "hooks",
-              "type": "address",
-              "internalType": "address"
-            }
-          ]
-        },
-        {
-          "name": "trader",
-          "type": "address",
-          "internalType": "address"
+          "name": "positionId",
+          "type": "uint256",
+          "internalType": "uint256"
         }
       ],
       "outputs": [],
@@ -403,19 +212,6 @@
         }
       ],
       "stateMutability": "view"
-    },
-    {
-      "type": "function",
-      "name": "setSlippageBps",
-      "inputs": [
-        {
-          "name": "_slippageBps",
-          "type": "uint256",
-          "internalType": "uint256"
-        }
-      ],
-      "outputs": [],
-      "stateMutability": "nonpayable"
     },
     {
       "type": "function",
@@ -455,41 +251,9 @@
       ],
       "outputs": [
         {
-          "name": "key",
-          "type": "tuple",
-          "internalType": "struct PoolKey",
-          "components": [
-            {
-              "name": "currency0",
-              "type": "address",
-              "internalType": "Currency"
-            },
-            {
-              "name": "currency1",
-              "type": "address",
-              "internalType": "Currency"
-            },
-            {
-              "name": "fee",
-              "type": "uint24",
-              "internalType": "uint24"
-            },
-            {
-              "name": "tickSpacing",
-              "type": "int24",
-              "internalType": "int24"
-            },
-            {
-              "name": "hooks",
-              "type": "address",
-              "internalType": "address"
-            }
-          ]
-        },
-        {
-          "name": "trader",
-          "type": "address",
-          "internalType": "address"
+          "name": "",
+          "type": "uint256",
+          "internalType": "uint256"
         }
       ],
       "stateMutability": "view"
@@ -560,16 +324,10 @@
       "name": "LiquidateFailed",
       "inputs": [
         {
-          "name": "poolId",
-          "type": "bytes32",
-          "indexed": false,
-          "internalType": "PoolId"
-        },
-        {
-          "name": "trader",
-          "type": "address",
+          "name": "positionId",
+          "type": "uint256",
           "indexed": true,
-          "internalType": "address"
+          "internalType": "uint256"
         }
       ],
       "anonymous": false
@@ -579,16 +337,10 @@
       "name": "Liquidated",
       "inputs": [
         {
-          "name": "poolId",
-          "type": "bytes32",
-          "indexed": false,
-          "internalType": "PoolId"
-        },
-        {
-          "name": "trader",
-          "type": "address",
+          "name": "positionId",
+          "type": "uint256",
           "indexed": true,
-          "internalType": "address"
+          "internalType": "uint256"
         },
         {
           "name": "minAmountOut",
@@ -604,16 +356,10 @@
       "name": "OracleUnavailable",
       "inputs": [
         {
-          "name": "poolId",
-          "type": "bytes32",
-          "indexed": false,
-          "internalType": "PoolId"
-        },
-        {
-          "name": "trader",
-          "type": "address",
+          "name": "positionId",
+          "type": "uint256",
           "indexed": true,
-          "internalType": "address"
+          "internalType": "uint256"
         }
       ],
       "anonymous": false
@@ -642,16 +388,10 @@
       "name": "WatchAdded",
       "inputs": [
         {
-          "name": "poolId",
-          "type": "bytes32",
-          "indexed": false,
-          "internalType": "PoolId"
-        },
-        {
-          "name": "trader",
-          "type": "address",
+          "name": "positionId",
+          "type": "uint256",
           "indexed": true,
-          "internalType": "address"
+          "internalType": "uint256"
         }
       ],
       "anonymous": false
@@ -661,16 +401,10 @@
       "name": "WatchRemoved",
       "inputs": [
         {
-          "name": "poolId",
-          "type": "bytes32",
-          "indexed": false,
-          "internalType": "PoolId"
-        },
-        {
-          "name": "trader",
-          "type": "address",
+          "name": "positionId",
+          "type": "uint256",
           "indexed": true,
-          "internalType": "address"
+          "internalType": "uint256"
         }
       ],
       "anonymous": false
@@ -695,11 +429,6 @@
           "internalType": "uint256"
         }
       ]
-    },
-    {
-      "type": "error",
-      "name": "InvalidHookAddress",
-      "inputs": []
     },
     {
       "type": "error",
@@ -738,11 +467,6 @@
           "internalType": "address"
         }
       ]
-    },
-    {
-      "type": "error",
-      "name": "PositionNotLiquidatable",
-      "inputs": []
     },
     {
       "type": "error",

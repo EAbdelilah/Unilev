@@ -18,32 +18,6 @@
     },
     {
       "type": "function",
-      "name": "INSURANCE_STAKE_MAX_BPS",
-      "inputs": [],
-      "outputs": [
-        {
-          "name": "",
-          "type": "uint256",
-          "internalType": "uint256"
-        }
-      ],
-      "stateMutability": "view"
-    },
-    {
-      "type": "function",
-      "name": "INSURANCE_STAKE_RANGE_SPACINGS",
-      "inputs": [],
-      "outputs": [
-        {
-          "name": "",
-          "type": "int24",
-          "internalType": "int24"
-        }
-      ],
-      "stateMutability": "view"
-    },
-    {
-      "type": "function",
       "name": "LIQUIDATION_COVER_BPS",
       "inputs": [],
       "outputs": [
@@ -935,41 +909,9 @@
       "name": "closePosition",
       "inputs": [
         {
-          "name": "key",
-          "type": "tuple",
-          "internalType": "struct PoolKey",
-          "components": [
-            {
-              "name": "currency0",
-              "type": "address",
-              "internalType": "Currency"
-            },
-            {
-              "name": "currency1",
-              "type": "address",
-              "internalType": "Currency"
-            },
-            {
-              "name": "fee",
-              "type": "uint24",
-              "internalType": "uint24"
-            },
-            {
-              "name": "tickSpacing",
-              "type": "int24",
-              "internalType": "int24"
-            },
-            {
-              "name": "hooks",
-              "type": "address",
-              "internalType": "address"
-            }
-          ]
-        },
-        {
-          "name": "trader",
-          "type": "address",
-          "internalType": "address"
+          "name": "positionId",
+          "type": "uint256",
+          "internalType": "uint256"
         },
         {
           "name": "",
@@ -1016,41 +958,9 @@
       "name": "executeLiquidation",
       "inputs": [
         {
-          "name": "key",
-          "type": "tuple",
-          "internalType": "struct PoolKey",
-          "components": [
-            {
-              "name": "currency0",
-              "type": "address",
-              "internalType": "Currency"
-            },
-            {
-              "name": "currency1",
-              "type": "address",
-              "internalType": "Currency"
-            },
-            {
-              "name": "fee",
-              "type": "uint24",
-              "internalType": "uint24"
-            },
-            {
-              "name": "tickSpacing",
-              "type": "int24",
-              "internalType": "int24"
-            },
-            {
-              "name": "hooks",
-              "type": "address",
-              "internalType": "address"
-            }
-          ]
-        },
-        {
-          "name": "trader",
-          "type": "address",
-          "internalType": "address"
+          "name": "positionId",
+          "type": "uint256",
+          "internalType": "uint256"
         },
         {
           "name": "minAmountOut",
@@ -1094,106 +1004,6 @@
           "name": "",
           "type": "uint256",
           "internalType": "uint256"
-        }
-      ],
-      "stateMutability": "view"
-    },
-    {
-      "type": "function",
-      "name": "insuranceStaked",
-      "inputs": [
-        {
-          "name": "",
-          "type": "address",
-          "internalType": "Currency"
-        }
-      ],
-      "outputs": [
-        {
-          "name": "",
-          "type": "uint256",
-          "internalType": "uint256"
-        }
-      ],
-      "stateMutability": "view"
-    },
-    {
-      "type": "function",
-      "name": "insuranceStakedInPool",
-      "inputs": [
-        {
-          "name": "",
-          "type": "bytes32",
-          "internalType": "PoolId"
-        },
-        {
-          "name": "",
-          "type": "address",
-          "internalType": "Currency"
-        }
-      ],
-      "outputs": [
-        {
-          "name": "",
-          "type": "uint256",
-          "internalType": "uint256"
-        }
-      ],
-      "stateMutability": "view"
-    },
-    {
-      "type": "function",
-      "name": "insuranceStakedLiquidity",
-      "inputs": [
-        {
-          "name": "",
-          "type": "bytes32",
-          "internalType": "PoolId"
-        }
-      ],
-      "outputs": [
-        {
-          "name": "",
-          "type": "uint128",
-          "internalType": "uint128"
-        }
-      ],
-      "stateMutability": "view"
-    },
-    {
-      "type": "function",
-      "name": "insuranceTickLower",
-      "inputs": [
-        {
-          "name": "",
-          "type": "bytes32",
-          "internalType": "PoolId"
-        }
-      ],
-      "outputs": [
-        {
-          "name": "",
-          "type": "int24",
-          "internalType": "int24"
-        }
-      ],
-      "stateMutability": "view"
-    },
-    {
-      "type": "function",
-      "name": "insuranceTickUpper",
-      "inputs": [
-        {
-          "name": "",
-          "type": "bytes32",
-          "internalType": "PoolId"
-        }
-      ],
-      "outputs": [
-        {
-          "name": "",
-          "type": "int24",
-          "internalType": "int24"
         }
       ],
       "stateMutability": "view"
@@ -1258,6 +1068,11 @@
           "type": "tuple",
           "internalType": "struct EswapMarginHookLogicStorage.Position",
           "components": [
+            {
+              "name": "poolId",
+              "type": "bytes32",
+              "internalType": "PoolId"
+            },
             {
               "name": "trader",
               "type": "address",
@@ -1387,6 +1202,30 @@
     },
     {
       "type": "function",
+      "name": "latestPositionId",
+      "inputs": [
+        {
+          "name": "",
+          "type": "bytes32",
+          "internalType": "PoolId"
+        },
+        {
+          "name": "",
+          "type": "address",
+          "internalType": "address"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
       "name": "liquidatorIncentiveBps",
       "inputs": [],
       "outputs": [
@@ -1484,6 +1323,19 @@
     },
     {
       "type": "function",
+      "name": "nextPositionId",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
       "name": "oiCapTvlFloorUsd",
       "inputs": [],
       "outputs": [
@@ -1523,17 +1375,25 @@
     },
     {
       "type": "function",
-      "name": "positionCollateralUSD",
-      "inputs": [
-        {
-          "name": "",
-          "type": "bytes32",
-          "internalType": "PoolId"
-        },
+      "name": "pendingOwner",
+      "inputs": [],
+      "outputs": [
         {
           "name": "",
           "type": "address",
           "internalType": "address"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "pendingSolverFee",
+      "inputs": [
+        {
+          "name": "",
+          "type": "uint256",
+          "internalType": "uint256"
         }
       ],
       "outputs": [
@@ -1547,17 +1407,63 @@
     },
     {
       "type": "function",
-      "name": "positionSolver",
+      "name": "pendingSolverFeeCurrencyId",
       "inputs": [
         {
           "name": "",
-          "type": "bytes32",
-          "internalType": "PoolId"
-        },
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "positionCollateralUSD",
+      "inputs": [
+        {
+          "name": "",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "positionNft",
+      "inputs": [],
+      "outputs": [
         {
           "name": "",
           "type": "address",
           "internalType": "address"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "positionSolver",
+      "inputs": [
+        {
+          "name": "",
+          "type": "uint256",
+          "internalType": "uint256"
         }
       ],
       "outputs": [
@@ -1575,16 +1481,16 @@
       "inputs": [
         {
           "name": "",
-          "type": "bytes32",
-          "internalType": "PoolId"
-        },
-        {
-          "name": "",
-          "type": "address",
-          "internalType": "address"
+          "type": "uint256",
+          "internalType": "uint256"
         }
       ],
       "outputs": [
+        {
+          "name": "poolId",
+          "type": "bytes32",
+          "internalType": "PoolId"
+        },
         {
           "name": "trader",
           "type": "address",
@@ -1670,41 +1576,9 @@
       "name": "rebalancePosition",
       "inputs": [
         {
-          "name": "key",
-          "type": "tuple",
-          "internalType": "struct PoolKey",
-          "components": [
-            {
-              "name": "currency0",
-              "type": "address",
-              "internalType": "Currency"
-            },
-            {
-              "name": "currency1",
-              "type": "address",
-              "internalType": "Currency"
-            },
-            {
-              "name": "fee",
-              "type": "uint24",
-              "internalType": "uint24"
-            },
-            {
-              "name": "tickSpacing",
-              "type": "int24",
-              "internalType": "int24"
-            },
-            {
-              "name": "hooks",
-              "type": "address",
-              "internalType": "address"
-            }
-          ]
-        },
-        {
-          "name": "trader",
-          "type": "address",
-          "internalType": "address"
+          "name": "positionId",
+          "type": "uint256",
+          "internalType": "uint256"
         }
       ],
       "outputs": [],
@@ -1725,30 +1599,6 @@
           "name": "",
           "type": "address",
           "internalType": "Currency"
-        }
-      ],
-      "stateMutability": "view"
-    },
-    {
-      "type": "function",
-      "name": "rehypPrincipal",
-      "inputs": [
-        {
-          "name": "",
-          "type": "bytes32",
-          "internalType": "PoolId"
-        },
-        {
-          "name": "",
-          "type": "address",
-          "internalType": "address"
-        }
-      ],
-      "outputs": [
-        {
-          "name": "",
-          "type": "uint256",
-          "internalType": "uint256"
         }
       ],
       "stateMutability": "view"
@@ -1811,13 +1661,8 @@
       "inputs": [
         {
           "name": "",
-          "type": "bytes32",
-          "internalType": "PoolId"
-        },
-        {
-          "name": "",
-          "type": "address",
-          "internalType": "address"
+          "type": "uint256",
+          "internalType": "uint256"
         },
         {
           "name": "",
@@ -1838,6 +1683,19 @@
         },
         {
           "name": "accumulatedYield",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "solverFeeShareBps",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
           "type": "uint256",
           "internalType": "uint256"
         }
@@ -2088,92 +1946,6 @@
     },
     {
       "type": "event",
-      "name": "InsuranceStaked",
-      "inputs": [
-        {
-          "name": "poolId",
-          "type": "bytes32",
-          "indexed": true,
-          "internalType": "PoolId"
-        },
-        {
-          "name": "currency0",
-          "type": "address",
-          "indexed": false,
-          "internalType": "Currency"
-        },
-        {
-          "name": "funded0",
-          "type": "uint256",
-          "indexed": false,
-          "internalType": "uint256"
-        },
-        {
-          "name": "currency1",
-          "type": "address",
-          "indexed": false,
-          "internalType": "Currency"
-        },
-        {
-          "name": "funded1",
-          "type": "uint256",
-          "indexed": false,
-          "internalType": "uint256"
-        },
-        {
-          "name": "liquidity",
-          "type": "uint128",
-          "indexed": false,
-          "internalType": "uint128"
-        }
-      ],
-      "anonymous": false
-    },
-    {
-      "type": "event",
-      "name": "InsuranceUnstaked",
-      "inputs": [
-        {
-          "name": "poolId",
-          "type": "bytes32",
-          "indexed": true,
-          "internalType": "PoolId"
-        },
-        {
-          "name": "currency0",
-          "type": "address",
-          "indexed": false,
-          "internalType": "Currency"
-        },
-        {
-          "name": "returned0",
-          "type": "uint256",
-          "indexed": false,
-          "internalType": "uint256"
-        },
-        {
-          "name": "currency1",
-          "type": "address",
-          "indexed": false,
-          "internalType": "Currency"
-        },
-        {
-          "name": "returned1",
-          "type": "uint256",
-          "indexed": false,
-          "internalType": "uint256"
-        },
-        {
-          "name": "liquidity",
-          "type": "uint128",
-          "indexed": false,
-          "internalType": "uint128"
-        }
-      ],
-      "anonymous": false
-    },
-    {
-      "type": "event",
       "name": "MultiPoolMarginOpened",
       "inputs": [
         {
@@ -2392,6 +2164,106 @@
     },
     {
       "type": "event",
+      "name": "SolverFeeClaimed",
+      "inputs": [
+        {
+          "name": "solver",
+          "type": "address",
+          "indexed": true,
+          "internalType": "address"
+        },
+        {
+          "name": "currency",
+          "type": "address",
+          "indexed": true,
+          "internalType": "Currency"
+        },
+        {
+          "name": "to",
+          "type": "address",
+          "indexed": true,
+          "internalType": "address"
+        },
+        {
+          "name": "amount",
+          "type": "uint256",
+          "indexed": false,
+          "internalType": "uint256"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "SolverFeeCredited",
+      "inputs": [
+        {
+          "name": "positionId",
+          "type": "uint256",
+          "indexed": true,
+          "internalType": "uint256"
+        },
+        {
+          "name": "solver",
+          "type": "address",
+          "indexed": true,
+          "internalType": "address"
+        },
+        {
+          "name": "currency",
+          "type": "address",
+          "indexed": true,
+          "internalType": "Currency"
+        },
+        {
+          "name": "amount",
+          "type": "uint256",
+          "indexed": false,
+          "internalType": "uint256"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "SolverFeePendingRecorded",
+      "inputs": [
+        {
+          "name": "positionId",
+          "type": "uint256",
+          "indexed": true,
+          "internalType": "uint256"
+        },
+        {
+          "name": "currency",
+          "type": "address",
+          "indexed": true,
+          "internalType": "Currency"
+        },
+        {
+          "name": "amount",
+          "type": "uint256",
+          "indexed": false,
+          "internalType": "uint256"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "SolverFeeShareSet",
+      "inputs": [
+        {
+          "name": "bps",
+          "type": "uint256",
+          "indexed": false,
+          "internalType": "uint256"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
       "name": "TradingPairRegistered",
       "inputs": [
         {
@@ -2582,16 +2454,6 @@
     },
     {
       "type": "error",
-      "name": "NothingToStake",
-      "inputs": []
-    },
-    {
-      "type": "error",
-      "name": "NothingToUnstake",
-      "inputs": []
-    },
-    {
-      "type": "error",
       "name": "OpenInterestExceedsCapacity",
       "inputs": [
         {
@@ -2655,6 +2517,11 @@
     },
     {
       "type": "error",
+      "name": "PositionOpensLiquidatable",
+      "inputs": []
+    },
+    {
+      "type": "error",
       "name": "ReentrantSwap",
       "inputs": []
     },
@@ -2662,17 +2529,6 @@
       "type": "error",
       "name": "RouterNotSet",
       "inputs": []
-    },
-    {
-      "type": "error",
-      "name": "SafeCastOverflowedUintToInt",
-      "inputs": [
-        {
-          "name": "value",
-          "type": "uint256",
-          "internalType": "uint256"
-        }
-      ]
     },
     {
       "type": "error",
@@ -2700,11 +2556,6 @@
           "internalType": "uint256"
         }
       ]
-    },
-    {
-      "type": "error",
-      "name": "StakeCapExceeded",
-      "inputs": []
     },
     {
       "type": "error",

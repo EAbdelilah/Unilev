@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test, PriceFeedMock, ERC20Mock} from "./BaseV4Test.t.sol";
 import {PoolManagerCallbackMock} from "./mocks/PoolManagerMock.sol";
@@ -219,7 +220,7 @@ contract EswapCoWSettlementTest is BaseV4Test {
         vm.prank(solver);
         settlement.fillOrder(order, CowSigning.Scheme.Eip712, sig, _params(leverage));
 
-        (address posTrader, uint256 collateral, uint256 borrow, uint8 posLev,,,,,) = hook.positions(key.toId(), trader);
+        (address posTrader, uint256 collateral, uint256 borrow, uint8 posLev,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertEq(posTrader, trader, "position holder must be the recovered order owner");
         assertGt(collateral, 0, "collateral must be minted");
         assertEq(borrow, margin * uint256(leverage - 1), "borrowed leg mismatch");
@@ -229,7 +230,7 @@ contract EswapCoWSettlementTest is BaseV4Test {
         assertEq(token0.balanceOf(trader), 0, "trader must not fund the fill");
         assertEq(token0.balanceOf(solver), 100 ether - margin * leverage, "solver funded margin + borrow");
 
-        (address debtSolver, uint256 principal,) = hook.solverDebts(key.toId(), trader, solver);
+        (address debtSolver, uint256 principal,) = V5LegacyCompat.solverDebts(address(hook), key.toId(), trader, solver);
         assertEq(debtSolver, solver, "solver debt must be registered");
         assertEq(principal, margin * uint256(leverage - 1), "solver principal mismatch");
         assertTrue(settlement.filledOrders(keccak256(abi.encodePacked(settlement.hashOrder(order), trader, order.validTo))));
@@ -258,7 +259,7 @@ contract EswapCoWSettlementTest is BaseV4Test {
         vm.prank(solver);
         settlement.fillOrder(order, CowSigning.Scheme.EthSign, sig, _params(5));
 
-        (, uint256 collateral,,,,,,,) = hook.positions(key.toId(), trader);
+        (, uint256 collateral,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertGt(collateral, 0, "eth_sign fill must open the position");
     }
 
@@ -272,7 +273,7 @@ contract EswapCoWSettlementTest is BaseV4Test {
         vm.prank(solver);
         settlement.fillOrder(order, CowSigning.Scheme.Eip1271, sig, _params(5));
 
-        (, uint256 collateral,,,,,,,) = hook.positions(key.toId(), address(verifier));
+        (, uint256 collateral,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(verifier));
         assertGt(collateral, 0, "eip1271 fill must credit a smart-contract wallet");
     }
 
@@ -287,7 +288,7 @@ contract EswapCoWSettlementTest is BaseV4Test {
         vm.prank(solver);
         settlement.fillOrder(order, CowSigning.Scheme.PreSign, sig, _params(5));
 
-        (, uint256 collateral,,,,,,,) = hook.positions(key.toId(), trader);
+        (, uint256 collateral,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertGt(collateral, 0, "pre-sign fill must open the position");
     }
 
@@ -427,7 +428,7 @@ contract EswapCoWSettlementTest is BaseV4Test {
         vm.prank(solver);
         settlement.fillOrder(order, CowSigning.Scheme.Eip712, sig, _params(leverage));
 
-        (, uint256 collateral, uint256 borrow, uint8 posLev,,,,,) = hook.positions(key.toId(), trader);
+        (, uint256 collateral, uint256 borrow, uint8 posLev,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertGt(collateral, 0, "collateral must be minted");
         assertEq(borrow, margin * uint256(leverage - 1), "borrowed leg matches the committed leverage");
         assertEq(posLev, leverage, "position leverage matches the commitment");
@@ -459,7 +460,7 @@ contract EswapCoWSettlementTest is BaseV4Test {
         assertEq(failed, 0, "no order may fail");
 
         for (uint256 i = 0; i < 3; i++) {
-            (, uint256 collateral,,,,,,,) = hook.positions(key.toId(), vm.addr(keys[i]));
+            (, uint256 collateral,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), vm.addr(keys[i]));
             assertGt(collateral, 0, "batch fill must open each position");
         }
     }
@@ -495,8 +496,8 @@ contract EswapCoWSettlementTest is BaseV4Test {
         assertEq(failed, 1, "the expired order must be isolated as failed");
         assertEq(count, 2, "the healthy orders must still fill");
 
-        (, uint256 c0,,,,,,,) = hook.positions(key.toId(), vm.addr(keys[0]));
-        (, uint256 c2,,,,,,,) = hook.positions(key.toId(), vm.addr(keys[2]));
+        (, uint256 c0,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), vm.addr(keys[0]));
+        (, uint256 c2,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), vm.addr(keys[2]));
         assertGt(c0, 0, "first order's position must be opened despite the sibling failure");
         assertGt(c2, 0, "third order's position must be opened despite the sibling failure");
 
@@ -506,7 +507,7 @@ contract EswapCoWSettlementTest is BaseV4Test {
         bytes memory retrySig = _signEip712(retry, keys[1]);
         vm.prank(solver);
         settlement.fillOrder(retry, CowSigning.Scheme.Eip712, retrySig, _params(2));
-        (, uint256 c1,,,,,,,) = hook.positions(key.toId(), vm.addr(keys[1]));
+        (, uint256 c1,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), vm.addr(keys[1]));
         assertGt(c1, 0, "the retried order fills after fixing its expiry");
     }
 

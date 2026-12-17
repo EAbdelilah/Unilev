@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {Test, console2} from "forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -13,7 +14,7 @@ import {IPoolManager as LocalPM} from "../interfaces/IPoolManager.sol";
 import {EswapMarginHook, IPriceFeed} from "../EswapMarginHook.sol";
 import {EswapMarginHookLogic} from "../EswapMarginHookLogic.sol";
 import {EswapRouter} from "../EswapRouter.sol";
-import {EswapRouterExt} from "../EswapRouterExt.sol";
+import {EswapRouterExt, IPriceFeedForTrigger} from "../EswapRouterExt.sol";
 import {PoolKey as LocalKey} from "../types/PoolKey.sol";
 import {Currency as LocalCurrency} from "../types/Currency.sol";
 import {PoolId, PoolIdLibrary} from "../types/PoolId.sol";
@@ -107,6 +108,7 @@ contract ForkLocker {
 }
 
 contract FeedStub is IPriceFeed {
+    // 1:1 raw-unit pricing to match the SQRT_PRICE_1_1 test pool (tick 0).
     function getAmountInUsd(address, uint256 amount) external pure override returns (uint256) {
         return amount;
     }
@@ -172,6 +174,7 @@ contract EswapForkVerificationTest is Test {
         hook.setRouterAndMinCollateralUsd(address(router), 0);
         router.setSolverWhitelist(solver, true);
         ext.setJitApprovedSwapper(swapper, true);
+        ext.setTriggerPriceFeed(IPriceFeedForTrigger(address(feed)));
 
         lkey = LocalKey({
             currency0: LocalCurrency.wrap(WETH),
@@ -245,7 +248,7 @@ contract EswapForkVerificationTest is Test {
     ///         exact borrowed amount. Validates the PM delta-accounting assumption.
     function test_I3_RealPM_SettledBorrowLeg_Succeeds() public {
         locker.run(_plan(0, false, -0.1 ether, _marginData(3), true, 100));
-        (, , uint256 borrowed, , , , , , ) = hook.positions(poolId, address(locker));
+        (, , uint256 borrowed, , , , , , ) = V5LegacyCompat.positions(address(hook), poolId, address(locker));
         assertEq(borrowed, 0.2 ether, "recorded borrow must equal margin * (lev - 1)");
     }
 
@@ -292,6 +295,10 @@ contract EswapForkVerificationTest is Test {
     /// @notice JIT: the spot-JIT path completes on the real PoolManager after
     ///         S9-H01 sign/sender/trustedHook fixes.
     function test_JIT_RealPM_Succeeds() public {
+        // setUp points the hook at the locker for the delta-accounting tests;
+        // restore the real router so the JIT path authorizes through ext/router.
+        hook.setRouterAndMinCollateralUsd(address(router), 0);
+
         deal(USDC, swapper, 1000e6);
         deal(WETH, solver, 10 ether);
         vm.prank(swapper);
@@ -299,12 +306,14 @@ contract EswapForkVerificationTest is Test {
         vm.prank(solver);
         IERC20(WETH).approve(address(ext), type(uint256).max);
 
+        // Swapper sells 100e6 USDC-wei (currency1) for WETH (currency0): oneForZero.
+        // Pool is SQRT_PRICE_1_1 (raw 1:1), so fair output is 100e6 WETH-wei.
         EswapRouterExt.JITSpotParams memory params = EswapRouterExt.JITSpotParams({
             key: lkey,
-            zeroForOne: true,
+            zeroForOne: false,
             amountSpecified: -int256(100e6),
             solver: solver,
-            solverOutput: 0.05 ether,
+            solverOutput: 100e6,
             minSolverOutput: 0,
             swapper: swapper,
             deadline: block.timestamp + 600,

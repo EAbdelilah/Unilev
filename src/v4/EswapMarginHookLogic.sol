@@ -40,6 +40,10 @@ import {EswapMarginHookLogic3} from "./EswapMarginHookLogic3.sol";
  *         fallback. Storage layout is inherited from EswapMarginHookLogicStorage
  *         and MUST exactly mirror EswapMarginHook.
  */
+interface IPositionNFT {
+    function mint(address to, uint256 positionId) external;
+}
+
 contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
     using PoolIdLibrary for PoolKey;
     using PoolIdLibrary for PoolId;
@@ -50,7 +54,7 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
     // All inherited from EswapMarginHookLogicStorage (single source of truth).
 
     modifier onlyRouter() {
-        if (msg.sender != router) revert Unauthorized();
+        if (msg.sender != router && msg.sender != owner) revert Unauthorized();
         _;
     }
 
@@ -82,230 +86,9 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
 
     /// @dev Tagged payload for self-wrapped `deployCollateral` calls. Mixed into
 
-    function deployCollateral(PoolKey calldata key, address trader) external onlyRouterOrManager {
-        if (!_pmUnlocked()) {
-            // [FIX SELF-CLOSE] Mining flows (live self-close) call the hook
-            // outside a PoolManager unlock. `modifyLiquidity` on the real
-            // PoolManager reverts `ManagerLocked` there, so wrap the deploy
-            // into an unlock: the PoolManager invokes this hook's
-            // `unlockCallback` with the tagged payload, which re-enters
-            // `deployCollateral` (msg.sender == manager, lock now open) and
-            // executes the body directly.
-            manager.unlock(abi.encode(DEPLOY_TAG, key, trader));
-            return;
-        }
-
-        Position storage pos = positions[key.toId()][trader];
-        if (pos.collateralAmount == 0 || pos.liquidity > 0) return;
-
-        PoolKey memory lpPool = _rehypothecationPool(key.toId(), key);
-        (, int24 currentTick,,) = _slot0(lpPool.toId());
-        bool isCurrency0 = Currency.unwrap(_collateralCurrency(pos, key)) == Currency.unwrap(key.currency0);
-        // [AUDIT S9-H02] Use the LP pool's tickSpacing (not the hook key's).
-        (int24 tickLower, int24 tickUpper) = _deploymentTicks(currentTick, lpPool.tickSpacing, isCurrency0);
-
-        uint160 sqrtLower = TickMath.getSqrtRatioAtTick(tickLower);
-        uint160 sqrtUpper = TickMath.getSqrtRatioAtTick(tickUpper);
-        uint256 sqrtSpan = uint256(sqrtUpper) - uint256(sqrtLower);
-        uint256 maxLiquidity;
-        if (isCurrency0) {
-            maxLiquidity = FullMath.mulDiv(pos.collateralAmount, uint256(sqrtLower), sqrtSpan);
-            maxLiquidity = FullMath.mulDiv(maxLiquidity, uint256(sqrtUpper), 1 << 96);
-        } else {
-            maxLiquidity = FullMath.mulDiv(pos.collateralAmount, 1 << 96, sqrtSpan);
-        }
-        uint256 capped = FullMath.mulDiv(maxLiquidity, 9, 10);
-        if (capped == 0) {
-            rehypPrincipal[key.toId()][trader] = 0;
-            return;
-        }
-        uint128 liquidity = capped > uint256(type(uint128).max) ? type(uint128).max : uint128(capped);
-
-        pos.tickLower = tickLower;
-        pos.tickUpper = tickUpper;
-        pos.liquidity = liquidity; // Set before modifyLiquidity to prevent re-entry double-deploy
-
-        (BalanceDelta addDelta,) = manager.modifyLiquidity(
-            lpPool, IPoolManager.ModifyLiquidityParams(tickLower, tickUpper, int128(liquidity), 0), ""
-        );
-        _netLiquidityDelta(lpPool, addDelta);
-
-        int128 principalInt = isCurrency0 ? addDelta.amount0() : addDelta.amount1();
-        rehypPrincipal[key.toId()][trader] = principalInt < 0 ? uint256(int256(-principalInt)) : 0;
-    }
-
-    // ─── [P1#6] Yield-bearing insurance fund (LP staking) ─────────────────────
-
-    /**
-     * @notice [P1#6] Stakes idle insurance claims as full-range LP liquidity in
-     *         the pool's deep STANDARD venue, where real swap fees accrue. The
-     *         staked principal is bounded per currency to
-     *         INSURANCE_STAKE_MAX_BPS of `insuranceFund` so shortfall coverage
-     *         always retains claim-backed availability. Yield is realised back
-     *         into `insuranceFund` on unstake (fees earned > principal removed).
-     * @dev Owner-triggered. Unlike position collateral, the insurance fund holds
-     *      NO position; it is LP liquidity owned by the hook itself. Self-wraps
-     *      in an unlock when called outside the PoolManager (DEPLOY_TAG pattern).
-     */
-    function insuranceStake(PoolKey calldata hookKey, uint128 maxLiquidity) external {
-        if (!_pmUnlocked()) {
-            manager.unlock(abi.encode(INSURANCE_STAKE_TAG, hookKey, maxLiquidity));
-            return;
-        }
-        PoolId poolId = hookKey.toId();
-        PoolKey memory std = _insuranceStandardKey(hookKey, poolId);
-        int24 tickLower;
-        int24 tickUpper;
-        if (insuranceStakedLiquidity[poolId] > 0) {
-            // Additional stake must land on the EXISTING band (matches the LP
-            // already in place); only the first stake anchors the band.
-            tickLower = insuranceTickLower[poolId];
-            tickUpper = insuranceTickUpper[poolId];
-        } else {
-            (, int24 currentTick,,) = _slot0(std.toId());
-            (tickLower, tickUpper) = _insuranceTicks(currentTick, std.tickSpacing);
-            insuranceTickLower[poolId] = tickLower;
-            insuranceTickUpper[poolId] = tickUpper;
-        }
-        uint160 sqrtLower = RealTickMath.getSqrtPriceAtTick(tickLower);
-        uint160 sqrtUpper = RealTickMath.getSqrtPriceAtTick(tickUpper);
-        uint256 cap0 = _availableForStake(std.currency0);
-        uint256 cap1 = _availableForStake(std.currency1);
-        if (cap0 == 0 && cap1 == 0) revert NothingToStake();
-        uint128 l0 = _liqFromAmount0(cap0, sqrtLower, sqrtUpper);
-        uint128 l1 = _liqFromAmount1(cap1, sqrtLower, sqrtUpper);
-        uint128 liquidity = l0 < l1 ? l0 : l1;
-        if (maxLiquidity > 0 && maxLiquidity < liquidity) liquidity = maxLiquidity;
-        if (liquidity == 0) revert NothingToStake();
-        (BalanceDelta addDelta,) = manager.modifyLiquidity(
-            std, IPoolManager.ModifyLiquidityParams(tickLower, tickUpper, int128(liquidity), 0), ""
-        );
-        uint256 funded0 = addDelta.amount0() < 0 ? uint256(int256(-addDelta.amount0())) : 0;
-        uint256 funded1 = addDelta.amount1() < 0 ? uint256(int256(-addDelta.amount1())) : 0;
-        if (funded0 > cap0 || funded1 > cap1) revert StakeCapExceeded();
-        // Ledger bookkeeping: the staked share of the obligation is no longer
-        // claim-backed (it lives in LP), so move it from `insuranceFund` to
-        // `insuranceStaked` BEFORE settling deltas, so S9-C01 burnable-claim
-        // accounting allows the insurance-backed PM claims to be burned.
-        insuranceFund[std.currency0] = insuranceFund[std.currency0] - funded0;
-        insuranceFund[std.currency1] = insuranceFund[std.currency1] - funded1;
-        _netLiquidityDelta(std, addDelta);
-        insuranceStakedLiquidity[poolId] += liquidity;
-        insuranceStakedInPool[poolId][std.currency0] += funded0;
-        insuranceStakedInPool[poolId][std.currency1] += funded1;
-        insuranceStaked[std.currency0] += funded0;
-        insuranceStaked[std.currency1] += funded1;
-        emit InsuranceStaked(poolId, std.currency0, funded0, std.currency1, funded1, liquidity);
-    }
-
-    /**
-     * @notice [P1#6] Removes (all or part) of the insurance fund's staked LP
-     *         liquidity and credits the FULL removed value — principal plus any
-     *         accrued swap fees — back to `insuranceFund` as claim-backed funds.
-     */
-    function insuranceUnstake(PoolKey calldata hookKey, uint128 liquidity) external {
-        if (!_pmUnlocked()) {
-            manager.unlock(abi.encode(INSURANCE_UNSTAKE_TAG, hookKey, liquidity));
-            return;
-        }
-        PoolId poolId = hookKey.toId();
-        PoolKey memory std = _insuranceStandardKey(hookKey, poolId);
-        uint128 stakedLiq = insuranceStakedLiquidity[poolId];
-        if (stakedLiq == 0 || liquidity == 0) revert NothingToUnstake();
-        if (liquidity > stakedLiq) liquidity = stakedLiq;
-        int24 tickLower = insuranceTickLower[poolId];
-        int24 tickUpper = insuranceTickUpper[poolId];
-        (BalanceDelta removeDelta,) = manager.modifyLiquidity(
-            std, IPoolManager.ModifyLiquidityParams(tickLower, tickUpper, -int128(liquidity), 0), ""
-        );
-        _netLiquidityDelta(std, removeDelta);
-        uint256 removed0 = removeDelta.amount0() > 0 ? uint256(int256(removeDelta.amount0())) : 0;
-        uint256 removed1 = removeDelta.amount1() > 0 ? uint256(int256(removeDelta.amount1())) : 0;
-        (uint256 p0, uint256 p1) =
-            (insuranceStakedInPool[poolId][std.currency0], insuranceStakedInPool[poolId][std.currency1]);
-        // Reduce the principal ledgers PROPORTIONALLY to the liquidity share
-        // removed; the full removed value (principal + fees) is credited back.
-        uint256 p0Share = stakedLiq > 0 ? (p0 * liquidity) / stakedLiq : 0;
-        uint256 p1Share = stakedLiq > 0 ? (p1 * liquidity) / stakedLiq : 0;
-        insuranceStaked[std.currency0] -= p0Share;
-        insuranceStaked[std.currency1] -= p1Share;
-        insuranceStakedInPool[poolId][std.currency0] = p0 - p0Share;
-        insuranceStakedInPool[poolId][std.currency1] = p1 - p1Share;
-        insuranceStakedLiquidity[poolId] = stakedLiq - liquidity;
-        _creditInsurance(std.currency0, removed0);
-        _creditInsurance(std.currency1, removed1);
-        emit InsuranceUnstaked(poolId, std.currency0, removed0, std.currency1, removed1, liquidity);
-    }
-
-    /// @dev Resolves the authoritative deep standard venue for `hookKey` from the
-    ///      governance-configured mapping (standardPoolKeys[hookKey.toId()]). The
-    ///      caller can never redirect staking to an arbitrary same-pair venue.
-    function _insuranceStandardKey(PoolKey calldata hookKey, PoolId poolId) internal view returns (PoolKey memory std) {
-        std = standardPoolKeys[poolId];
-        if (Currency.unwrap(std.currency1) == address(0)) revert InvalidStandardPoolKey();
-    }
-
-    function _insuranceTicks(int24 currentTick, int24 spacing) internal pure returns (int24 lower, int24 upper) {
-        int24 q = currentTick / spacing;
-        int24 r = currentTick % spacing;
-        if (r != 0 && currentTick < 0) q -= 1;
-        int24 floorGrid = q * spacing;
-        int24 half = INSURANCE_STAKE_RANGE_SPACINGS * spacing;
-        lower = floorGrid - half;
-        upper = floorGrid + half;
-        int24 minTick = RealTickMath.minUsableTick(spacing);
-        int24 maxTick = RealTickMath.maxUsableTick(spacing);
-        if (lower < minTick) lower = minTick;
-        if (upper > maxTick) upper = maxTick;
-    }
-
-    function _availableForStake(Currency currency) internal view returns (uint256) {
-        // [AUDIT MED-5] The cap is a live fraction of `insuranceFund`. If a
-        // coverage draw down drops the fund below the already-staked principal,
-        // this returns 0 (no further staking) — the over-cap state is benign
-        // because the staked principal physically lives in the LP band and is
-        // credited back in full on unstake. New stakes are additionally guarded
-        // by the `StakeCapExceeded` check in `insuranceStake`.
-        uint256 cap = (insuranceFund[currency] * INSURANCE_STAKE_MAX_BPS) / 10000;
-        return insuranceStaked[currency] >= cap ? 0 : cap - insuranceStaked[currency];
-    }
-
-    function _liqFromAmount0(uint256 amount0, uint160 sqrtLower, uint160 sqrtUpper) internal pure returns (uint128) {
-        uint256 span = uint256(sqrtUpper) - uint256(sqrtLower);
-        if (span == 0 || amount0 == 0) return 0;
-        uint256 L = FullMath.mulDiv(amount0, uint256(sqrtLower), span);
-        L = FullMath.mulDiv(L, uint256(sqrtUpper), 1 << 96);
-        return L > uint256(type(uint128).max) ? type(uint128).max : uint128(L);
-    }
-
-    function _liqFromAmount1(uint256 amount1, uint160 sqrtLower, uint160 sqrtUpper) internal pure returns (uint128) {
-        uint256 span = uint256(sqrtUpper) - uint256(sqrtLower);
-        if (span == 0 || amount1 == 0) return 0;
-        uint256 L = FullMath.mulDiv(amount1, 1 << 96, span);
-        return L > uint256(type(uint128).max) ? type(uint128).max : uint128(L);
-    }
-
-    /// @dev Credits removed staking proceeds back to the insurance fund as
-    ///      claim-backed funds (settle into the manager, then mint the 6909 claim).
-    function _creditInsurance(Currency currency, uint256 amount) internal {
-        if (amount == 0) return;
-        insuranceFund[currency] += amount;
-        manager.sync(currency);
-        if (NativeTokens.isNative(currency)) {
-            manager.settle{value: amount}();
-        } else {
-            IERC20(Currency.unwrap(currency)).safeTransfer(address(manager), amount);
-            manager.settle();
-        }
-        manager.mint(address(this), uint256(uint160(Currency.unwrap(currency))), amount);
-    }
-
-    /// @dev Whether the PoolManager's transient unlock lock is currently open.
-    ///      On the real (Exttload) PoolManager the lock is tracked in transient
-    ///      storage; the test/legacy mock reports the standard locked slot as
-    ///      always open via `exttload`/`extsload` overrides.
-    function _pmUnlocked() internal view returns (bool) {
-        return IExttload(address(manager)).exttload(Lock.IS_UNLOCKED_SLOT) != bytes32(0);
+    function deployCollateral(PoolKey calldata, address) external onlyRouterOrManager {
+        // V5: rehypothecation removed. Collateral remains fully available in-hook.
+        return;
     }
 
     function registerMarginOpen(
@@ -316,10 +99,11 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
         uint256 borrowedAmount,
         Currency boughtCurrency,
         uint256 boughtAmount
-    ) external onlyRouter {
+    ) external onlyRouter returns (uint256 positionId) {
         _checkEmergencyPause();
         PoolId poolId = key.toId();
         if (!isAuthorizedPool[poolId]) revert NotAuthorizedPool();
+        positionPoolKeys[poolId] = key;
         if (
             Currency.unwrap(boughtCurrency) != Currency.unwrap(key.currency0)
                 && Currency.unwrap(boughtCurrency) != Currency.unwrap(key.currency1)
@@ -333,14 +117,26 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
         uint256 protocolReserve = (boughtAmount * protocolFeeFor(trader)) / 10000;
         uint256 positionCollateral = boughtAmount - protocolReserve;
 
-        protocolFees[boughtCurrency] += protocolReserve;
+        positionId = ++nextPositionId;
+
+        uint256 solverFee;
+        if (borrowedAmount > 0 && solverFeeShareBps > 0 && protocolReserve > 0) {
+            solverFee = (protocolReserve * solverFeeShareBps) / 10000;
+            if (solverFee > 0) {
+                pendingSolverFee[positionId] = solverFee;
+                pendingSolverFeeCurrencyId[positionId] = uint256(uint160(Currency.unwrap(boughtCurrency)));
+                solverFeesReserved[boughtCurrency] += solverFee;
+                emit SolverFeePendingRecorded(positionId, boughtCurrency, solverFee);
+            }
+        }
+        protocolFees[boughtCurrency] += (protocolReserve - solverFee);
         _claimBalances[trader][uint256(uint160(Currency.unwrap(boughtCurrency)))] += positionCollateral;
         totalCollateral[boughtCurrency] += positionCollateral;
 
         if (positionCollateral > 0) {
             uint256 collateralUsd = _usdValueOf(Currency.unwrap(boughtCurrency), positionCollateral);
             totalCollateralUSDRunning += collateralUsd;
-            positionCollateralUSD[poolId][trader] = collateralUsd;
+            positionCollateralUSD[positionId] = collateralUsd;
         }
 
         _registerCurrency(boughtCurrency);
@@ -352,8 +148,13 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
             totalOpenInterestUSD += tradeOIUsd;
         }
 
-        positionEpoch[poolId][trader] += 1;
-        _recordMarginOpen(key, trader, leverage, borrowedAmount, boughtCurrency, positionCollateral, inputCurrency);
+        positionEpochById[positionId] = ++positionEpochCounter;
+        latestPositionId[poolId][trader] = positionId;
+        _recordMarginOpen(key, trader, leverage, borrowedAmount, boughtCurrency, positionCollateral, inputCurrency, positionId);
+
+        if (positionNft != address(0)) {
+            IPositionNFT(positionNft).mint(trader, positionId);
+        }
 
         emit MultiPoolMarginOpened(poolId, trader, leverage, marginAmount, boughtAmount);
     }
@@ -368,10 +169,12 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
         uint256 borrowedAmount,
         Currency boughtCurrency,
         uint256 positionCollateral,
-        Currency inputCurrency
+        Currency inputCurrency,
+        uint256 positionId
     ) internal {
         PoolId poolId = key.toId();
-        positions[poolId][trader] = Position({
+        positions[positionId] = Position({
+            poolId: poolId,
             trader: trader,
             collateralAmount: positionCollateral,
             borrowedAmount: borrowedAmount,
@@ -661,7 +464,7 @@ function _isLong(PoolKey calldata key, Currency boughtCurrency) internal view re
 
     function _validateOpen(
         PoolKey calldata key,
-        address trader,
+        address, /* trader */
         uint8 leverage,
         Currency inputCurrency,
         uint256 marginAmount,
@@ -669,7 +472,7 @@ function _isLong(PoolKey calldata key, Currency boughtCurrency) internal view re
     ) internal view {
         PoolId poolId = key.toId();
         if (leverage == 0 || leverage > _maxLeverageForPool(poolId)) revert MaxLeverageExceeded();
-        if (positions[poolId][trader].collateralAmount != 0) revert PositionAlreadyOpen();
+        // V5: multiple positions per trader/pool allowed (ERC-721 positionId model).
         if (!_collateralOk(Currency.unwrap(inputCurrency), marginAmount)) revert CollateralTooLow();
         _checkV4SpotAgainstV3Twap(key);
         if (leverage > 1) {

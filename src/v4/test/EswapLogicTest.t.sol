@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test} from "./BaseV4Test.t.sol";
 import {BeforeSwapDelta} from "../types/BeforeSwapDelta.sol";
@@ -30,7 +31,7 @@ contract EswapLogicTest is BaseV4Test {
         );
         vm.stopPrank();
 
-        (address trader, uint256 collateral, uint256 borrow, uint8 lev,,,,,) = hook.positions(key.toId(), address(this));
+        (address trader, uint256 collateral, uint256 borrow, uint8 lev,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertEq(trader, address(this));
         // positionCollateral = boughtAmount * (1 - 0.1% fee) = 9.5 ether * 9990/10000
         assertEq(collateral, (9.5 ether * 9990) / 10000);
@@ -56,7 +57,7 @@ contract EswapLogicTest is BaseV4Test {
         );
         vm.stopPrank();
 
-        (address trader, uint256 collateral, uint256 borrow, uint8 lev,,,,,) = hook.positions(key.toId(), address(this));
+        (address trader, uint256 collateral, uint256 borrow, uint8 lev,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertEq(trader, address(this));
         // positionCollateral = boughtAmount * (1 - 0.1% fee) = 48 ether * 9990/10000
         assertEq(collateral, (48 ether * 9990) / 10000);

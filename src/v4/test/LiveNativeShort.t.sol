@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {Test} from "forge-std/Test.sol";
 import {EswapMarginHook} from "../EswapMarginHook.sol";
@@ -107,7 +108,7 @@ minAmountOut: 0
         _attempt(2, 0.0002 ether);
         uint256 ethBefore = trader.balance;
         vm.startPrank(trader);
-        try EswapRouter(LIVE_ROUTER).closePosition(LIVE_HOOK, nativeHookKey, trader, SOLVER, 0) {
+        try EswapRouter(LIVE_ROUTER).closePosition(LIVE_HOOK, V5LegacyCompat.positionId(LIVE_HOOK, nativeHookKey, trader), SOLVER, 0) {
             emit log("CLOSE SUCCESS");
         } catch (bytes memory lowLevelData) {
             emit log(string(abi.encodePacked("CLOSE REVERT: ", vm.toString(lowLevelData))));
@@ -182,7 +183,7 @@ minAmountOut: 0
             emit log(string(abi.encodePacked("LONG REVERT: ", vm.toString(lowLevelData))));
         }
         uint256 usdcBefore = IERC20Like(USDC).balanceOf(trader);
-        try EswapRouter(LIVE_ROUTER).closePosition(LIVE_HOOK, nativeHookKey, trader, SOLVER, 0) {
+        try EswapRouter(LIVE_ROUTER).closePosition(LIVE_HOOK, V5LegacyCompat.positionId(LIVE_HOOK, nativeHookKey, trader), SOLVER, 0) {
             emit log("LONG CLOSE SUCCESS");
         } catch (bytes memory lowLevelData) {
             emit log(string(abi.encodePacked("LONG CLOSE REVERT: ", vm.toString(lowLevelData))));
@@ -198,7 +199,7 @@ minAmountOut: 0
 
     function _printPosition() internal {
         EswapMarginHook hook = EswapMarginHook(payable(LIVE_HOOK));
-        (address t0, uint256 coll, uint256 borr, uint8 lev, bool isLong, uint160 liqPrice, int24 tLow, int24 tUp, uint128 liq) = hook.positions(nativePoolId, trader);
+        (address t0, uint256 coll, uint256 borr, uint8 lev, bool isLong, uint160 liqPrice, int24 tLow, int24 tUp, uint128 liq) = V5LegacyCompat.positions(address(hook), nativePoolId, trader);
         emit log_named_address("posTrader", t0);
         emit log_named_uint("collateralRaw", coll);
         emit log_named_uint("borrowedRaw", borr);

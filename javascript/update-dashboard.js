@@ -19,7 +19,16 @@
  */
 const fs = require('fs');
 const path = require('path');
-require('dotenv').config({ path: path.join(__dirname, '../.env') });
+// dotenv is optional: without it, values come from the process environment.
+try {
+    require('dotenv').config({ path: path.join(__dirname, '../.env') });
+} catch {
+    /* no node_modules: rely on the process environment */
+}
+
+// `--abis-only` skips .env.local generation (useful before a V5 deployment
+// exists) and only refreshes token config + contract ABIs.
+const ABIS_ONLY = process.argv.includes('--abis-only');
 
 const projectRoot = path.join(__dirname, '..');
 
@@ -224,6 +233,7 @@ const derivedEnv = [
     },
 ];
 
+if (!ABIS_ONLY) {
 const lines = [];
 const missingRequired = [];
 
@@ -274,6 +284,8 @@ if (missingRequired.length) {
     process.exitCode = 1;
 }
 
+}
+
 // 2. Token config ----------------------------------------------------------------
 
 console.log('\n🔄 Syncing token config...');
@@ -310,6 +322,12 @@ const abis = [
     'EswapCoWSettlement',
     'EswapTimelock',
     'EswapLiquidationKeeper',
+    // V5
+    'EswapMarginHookLogic',
+    'EswapMarginHookLogic3',
+    'EswapPositionNFT',
+    'EswapSolverVault',
+    'EswapSolverVaultFactory',
 ];
 
 /** Resolve an artifact path, tolerating contracts compiled into a different dir. */

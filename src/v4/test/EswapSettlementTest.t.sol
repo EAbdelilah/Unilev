@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test, PriceFeedMock, ERC20Mock} from "./BaseV4Test.t.sol";
 import {PoolManagerCallbackMock} from "./mocks/PoolManagerMock.sol";
@@ -95,7 +96,7 @@ contract EswapSettlementTest is BaseV4Test {
 
         // [FIX H-4] The position must be credited to the RECIPIENT (trader),
         // never to the settlement contract.
-        (, uint256 collateral,,,,,,,) = hook.positions(key.toId(), trader);
+        (, uint256 collateral,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertGt(collateral, 0, "position not opened under recipient");
         assertEq(settlement.filledRecipient(orderId), trader, "order must record the recipient");
     }
@@ -116,7 +117,7 @@ contract EswapSettlementTest is BaseV4Test {
         vm.prank(filler);
         settlement.fill(orderId, _originData(10 ether, 0), "");
 
-        (, uint256 collateral,,,,,,,) = hook.positions(key.toId(), trader);
+        (, uint256 collateral,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertGt(collateral, 0, "position not opened");
     }
 
@@ -137,7 +138,7 @@ contract EswapSettlementTest is BaseV4Test {
         unlisted.fill(keccak256("unlisted-order"), _originData(10 ether, 0), "");
         vm.stopPrank();
 
-        (, uint256 collateral,,,,,,,) = hook.positions(key.toId(), trader);
+        (, uint256 collateral,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertGt(collateral, 0, "position must open via the settler's own escrow");
         assertEq(router.erc20BorrowEscrow(address(unlisted), address(token0)), 0, "borrow escrow fully consumed");
     }
@@ -185,7 +186,7 @@ contract EswapSettlementTest is BaseV4Test {
         vm.prank(filler);
         settlement.fill(orderId, _originData(10 ether, 49 ether), "");
 
-        (address posTrader,,,,,,,,) = hook.positions(key.toId(), address(settlement));
+        (address posTrader,,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(settlement));
         assertEq(posTrader, address(0), "no position after slippage revert");
     }
 
@@ -200,14 +201,14 @@ contract EswapSettlementTest is BaseV4Test {
         vm.prank(filler);
         settlement.fill(orderId, _originData(10 ether, 0), "");
 
-        (, uint256 collateralForTrader,,,,,,,) = hook.positions(key.toId(), trader);
+        (, uint256 collateralForTrader,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertGt(collateralForTrader, 0, "recipient must own the position");
 
         // The recipient closes their own position direct via the router (C-1 rule).
         vm.prank(trader);
-        router.closePosition(address(hook), key, trader, address(settlement), 0);
+        V5LegacyCompat.routerClosePosition(address(router), address(hook), key, trader, address(settlement), 0);
 
-        (, uint256 collateralAfter,,,,,,,) = hook.positions(key.toId(), trader);
+        (, uint256 collateralAfter,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
         assertEq(collateralAfter, 0, "position must be closed");
 
         // Close unwinds token1 collateral back into the DEBT currency (token0),
@@ -228,7 +229,7 @@ contract EswapSettlementTest is BaseV4Test {
         settlement.fill(orderId, _originData(10 ether, 0), "");
 
         vm.prank(trader);
-        router.closePosition(address(hook), key, trader, address(settlement), 0);
+        V5LegacyCompat.routerClosePosition(address(router), address(hook), key, trader, address(settlement), 0);
 
         uint256 held = token0.balanceOf(address(settlement));
         assertEq(held, 40 ether, "settlement holds the borrow repayment");
@@ -256,7 +257,7 @@ contract EswapSettlementTest is BaseV4Test {
         settlement.fill(orderId, _originData(10 ether, 0), "");
 
         vm.prank(trader);
-        router.closePosition(address(hook), key, trader, address(settlement), 0);
+        V5LegacyCompat.routerClosePosition(address(router), address(hook), key, trader, address(settlement), 0);
 
         vm.prank(trader);
         vm.expectRevert(EswapSettlement.NotFiller.selector);
@@ -274,7 +275,7 @@ contract EswapSettlementTest is BaseV4Test {
         settlement.fill(orderId, _originData(10 ether, 0), "");
 
         // Position is live: the hook still records this settlement as its solver.
-        assertEq(hook.positionSolver(key.toId(), trader), address(settlement), "position must be open");
+        assertEq(V5LegacyCompat.positionSolver(address(hook), key.toId(), trader), address(settlement), "position must be open");
 
         vm.prank(filler);
         vm.expectRevert(EswapSettlement.PositionStillOpen.selector);
@@ -292,7 +293,7 @@ contract EswapSettlementTest is BaseV4Test {
         vm.prank(filler);
         settlement.fill(orderA, _originData(10 ether, 0), "");
         vm.prank(trader);
-        router.closePosition(address(hook), key, trader, address(settlement), 0);
+        V5LegacyCompat.routerClosePosition(address(router), address(hook), key, trader, address(settlement), 0);
         assertEq(token0.balanceOf(address(settlement)), 40 ether, "A's repayment parked");
 
         // B fills for a DIFFERENT trader, and B's position stays OPEN.
@@ -326,7 +327,7 @@ contract EswapSettlementTest is BaseV4Test {
         vm.prank(filler);
         settlement.fill(orderA, _originData(10 ether, 0), "");
         vm.prank(trader);
-        router.closePosition(address(hook), key, trader, address(settlement), 0);
+        V5LegacyCompat.routerClosePosition(address(router), address(hook), key, trader, address(settlement), 0);
         assertEq(token0.balanceOf(address(settlement)), 40 ether, "A repayment parked");
 
         // The same trader reopens the same pool through a second order.

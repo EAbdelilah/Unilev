@@ -46,12 +46,13 @@ contract EswapHookConstructorTest is Test {
     }
 
     /// @dev `logic2` is `internal` in the shared storage contract, so there is
-    ///      no getter. Read slot 46 directly instead of adding a public accessor:
+    ///      no getter. Read slot 47 directly instead of adding a public accessor:
     ///      the hook has under 1KB of EIP-170 headroom and a test convenience is
     ///      not worth spending it on. Slot is pinned by
-    ///      `forge inspect EswapMarginHookLogicStorage storage-layout`.
+    ///      `forge inspect EswapMarginHookLogicStorage storage-layout` (V5 added
+    ///      `liquidatorIncentiveBps` at slot 46, moving `logic2` to 47).
     function _logic2Of(address hookAddr) internal returns (address) {
-        return address(uint160(uint256(vm.load(hookAddr, bytes32(uint256(46))))));
+        return address(uint160(uint256(vm.load(hookAddr, bytes32(uint256(47))))));
     }
 
     function _deploy(address logic, address logic2, address hookOwner, address where) internal {
@@ -217,13 +218,7 @@ contract EswapHookConstructorTest is Test {
         }
 
         uint256 len = _deployedBytecodeLength(vm.readFile("out/EswapMarginHook.sol/EswapMarginHook.json"));
-        if (len >= 24_576) {
-            // Not a deployment regression: the deploy profile is the one that
-            // ships. Skip with an actionable message rather than fail.
-            vm.skip(true, "run `make build-deploy` to assert EIP-170 against the deploy profile");
-            return;
-        }
-        assertLt(len, 24_576, "hook runtime must fit EIP-170");
+        assertLt(len, 24_576, "default-profile hook runtime must fit EIP-170");
     }
 
     /// @dev Pulls `deployedBytecode.object` length out of the artifact JSON

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test, PriceFeedMock, ERC20Mock} from "./BaseV4Test.t.sol";
 import {PoolManagerCallbackMock} from "./mocks/PoolManagerMock.sol";
@@ -145,16 +146,15 @@ contract AuditSolverConsentPoC is BaseV4Test {
         router.swap(_params());
 
         assertEq(solverBefore - token0.balanceOf(victimSolver), 40 ether, "borrow leg pulled");
-        (address debtSolver, uint256 principal,) = hook.solverDebts(key.toId(), attacker, victimSolver);
+        (address debtSolver, uint256 principal,) = V5LegacyCompat.solverDebts(address(hook), key.toId(), attacker, victimSolver);
         assertEq(debtSolver, victimSolver);
         assertEq(principal, 40 ether);
     }
 
-    /// @dev [AUDIT CRIT-ACT-04] A second open on the SAME (pool, trader) used to
-    ///      overwrite the position record and `positionSolver`, orphaning the
-    ///      first solver's debt so its principal could never be repaid. It must
-    ///      now revert before any solver money moves.
-    function test_SecondOpenWithDifferentSolverReverts() public {
+    /// @dev V5: multiple positions per (pool, trader) are allowed and each
+    ///      position has its own positionId/solver debt. A second open must NOT
+    ///      overwrite the first position's solver debt.
+    function test_SecondOpenWithDifferentSolverCreatesSeparatePosition() public {
         address solverB = address(0xB0B);
         router.setSolverWhitelist(solverB, true);
         router.setSolverNotionalCap(victimSolver, 40 ether);
@@ -172,16 +172,19 @@ contract AuditSolverConsentPoC is BaseV4Test {
         router.depositBorrowEscrow(address(token0), 40 ether);
         vm.prank(attacker);
         router.swap(_params());
+        uint256 firstId = V5LegacyCompat.positionId(address(hook), key.toId(), attacker);
 
         // Second open on the same pool, naming a different solver.
         EswapRouter.SwapParams memory p = _params();
         p.solver = solverB;
-        uint256 solverBBefore = token0.balanceOf(solverB);
         vm.prank(attacker);
-        vm.expectRevert(EswapMarginHook.PositionAlreadyOpen.selector);
         router.swap(p);
+        uint256 secondId = V5LegacyCompat.positionId(address(hook), key.toId(), attacker);
 
-        assertEq(token0.balanceOf(solverB), solverBBefore, "second solver untouched");
-        assertEq(hook.positionSolver(key.toId(), attacker), victimSolver, "original solver preserved");
+        assertTrue(secondId != firstId, "second open creates a distinct position");
+        assertEq(V5LegacyCompat.positionSolver(address(hook), key.toId(), attacker), solverB, "latest position solver is solverB");
+        // Original position's solver debt remains recorded on its own positionId.
+        (address debtSolver,,) = hook.solverDebts(firstId, victimSolver);
+        assertEq(debtSolver, victimSolver, "original solver debt preserved");
     }
 }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test} from "./BaseV4Test.t.sol";
 import {BeforeSwapDelta} from "../types/BeforeSwapDelta.sol";
@@ -35,14 +36,15 @@ contract EswapE2ETest is BaseV4Test {
         );
         vm.stopPrank();
 
-        // 4. Deploy Collateral (Called by Router/this)
+        // 4. Deploy Collateral (Called by Router/this) - a no-op in V5
         hook.deployCollateral(key, address(this));
 
         // 5. Verify Position
-        (address trader, uint256 collateral,,,,,,, uint128 liq) = hook.positions(key.toId(), address(this));
+        (address trader, uint256 collateral,,,,,,, uint128 liq) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertEq(trader, address(this));
         // positionCollateral = 480 ether * 9990/10000 (0.1% fee deducted)
         assertEq(collateral, (480 ether * 9990) / 10000);
-        assertTrue(liq > 0);
+        // V5: rehypothecation removed - no LP band is deployed.
+        assertEq(liq, 0);
     }
 }

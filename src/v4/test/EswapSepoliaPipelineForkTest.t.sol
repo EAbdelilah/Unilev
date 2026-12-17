@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {Test, console2} from "forge-std/Test.sol";
 import {EswapMarginHook} from "../EswapMarginHook.sol";
@@ -325,14 +326,14 @@ contract EswapSepoliaPipelineForkTest is Test, IUnlockCallback {
         adapter.exactInputSingleWithLeverage(SEPOLIA_USDC, SEPOLIA_WETH, 3000, leverage, margin, minOut, trader);
 
         (address posTrader, uint256 collateral, uint256 borrowed, uint8 lev, bool isLong,,,,) =
-            hook.positions(hookLocalKey.toId(), trader);
+            V5LegacyCompat.positions(address(hook), hookLocalKey.toId(), trader);
         assertEq(posTrader, trader, "aggregator open must credit the recipient");
         assertGt(collateral, 0, "collateral minted");
         assertEq(lev, leverage, "leverage mismatch");
         assertEq(borrowed, margin * uint256(leverage - 1), "borrow = margin*(leverage-1)");
         assertTrue(isLong, "USDC->WETH must be LONG (base=WETH)");
 
-        (address debtSolver,,) = hook.solverDebts(hookLocalKey.toId(), trader, solver);
+        (address debtSolver,,) = V5LegacyCompat.solverDebts(address(hook), hookLocalKey.toId(), trader, solver);
         assertEq(debtSolver, solver, "solver debt registered for the borrow leg");
     }
 
@@ -359,7 +360,7 @@ contract EswapSepoliaPipelineForkTest is Test, IUnlockCallback {
         assertEq(recovered, owner, "recovered owner must equal signer");
 
         (address posTrader, uint256 collateral, uint256 borrowed, uint8 lev,,,,,) =
-            hook.positions(hookLocalKey.toId(), owner);
+            V5LegacyCompat.positions(address(hook), hookLocalKey.toId(), owner);
         assertEq(posTrader, owner, "CoW fill must credit the order owner");
         assertGt(collateral, 0, "collateral minted");
         assertEq(lev, leverage);

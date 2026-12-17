@@ -32,6 +32,7 @@ interface IPriceFeedForTrigger {
 }
 
 interface IHookPositionEpoch {
+    function latestPositionId(PoolId poolId, address trader) external view returns (uint256);
     function positionEpoch(bytes32 poolId, address trader) external view returns (uint256);
 }
 
@@ -39,10 +40,11 @@ interface IHookPositionEpoch {
 // position existence (to distinguish "no position" from "healthy") and live
 // liquidation state (liquidations always win over trigger closes).
 interface IEswapTriggerHookRead {
-    function positions(bytes32 poolId, address trader)
+    function positions(uint256 positionId)
         external
         view
         returns (
+            PoolId poolId,
             address trader_,
             uint256 collateralAmount,
             uint256 borrowedAmount,
@@ -94,6 +96,9 @@ contract EswapRouterExt is Ownable2Step {
     ///      `initiate` forwards its fill here; also the EIP-712 verifying
     ///      contract all signatures are bound to.
     EswapRouter public immutable router;
+
+    /// @notice Consumed (trader, nonce) pairs for `LendingIntent` fills.
+    mapping(bytes32 => bool) public filledIntents;
 
     // ─── Domain ─────────────────────────────────────────────────────────────
 
@@ -435,18 +440,22 @@ error NativePayoutFailed();
         if (order.closeDeadline == 0) revert NoArmedTriggerOrder();
         // [AUDIT S12-06] Defence in depth: the same bounds enforced at arm time.
         _validateTriggerOrder(order);
+        // Replay is the primary failure mode: report it before any state-derived
+        // check (a closed position's epoch is cleared, which would otherwise
+        // mask the already-executed error).
+        bytes32 executionId = keccak256(abi.encode(trader, order.poolId, order.nonce));
+        if (executedTriggerOrders[executionId]) revert TriggerOrderAlreadyExecuted();
+
         // [AUDIT S10-H02] Bind execution to the position epoch the trader signed.
+        uint256 positionId = IHookPositionEpoch(hook).latestPositionId(PoolId.wrap(poolId), trader);
         uint256 currentEpoch = IHookPositionEpoch(hook).positionEpoch(poolId, trader);
         if (order.positionEpoch != currentEpoch) revert TriggerOrderEpochMismatch();
         if (block.timestamp > order.closeDeadline) revert TriggerOrderExpired();
 
-        bytes32 executionId = keccak256(abi.encode(trader, order.poolId, order.nonce));
-        if (executedTriggerOrders[executionId]) revert TriggerOrderAlreadyExecuted();
-
         if (address(triggerPriceFeed) == address(0)) revert TriggerPriceFeedNotSet();
 
         // The position must exist.
-        (, uint256 collateral,,,,,,,) = IEswapTriggerHookRead(hook).positions(PoolId.unwrap(key.toId()), trader);
+        (,, uint256 collateral,,,,,,,) = IEswapTriggerHookRead(hook).positions(positionId);
         if (collateral == 0) revert NoActivePosition();
         // [AUDIT HIGH-02] Do NOT gate on isPositionLiquidatable. A stop-loss is
         // armed precisely to protect the trader as the market crosses under the
@@ -781,6 +790,55 @@ error NativePayoutFailed();
     ///      calls back with `msg.sender == address(manager)` for the trigger CLOSE
     ///      (hook settlement), the atomic margin double-swap, and the JIT spot
     ///      swap. Everything else operates through the router.
+    /// @notice [P0#1] Validate a signed `LendingIntent` and relay the fill to
+    ///         the router, which performs the PoolManager unlock. The signed
+    ///         intent pins the exact pool, direction, margin, leverage, solver
+    ///         and slippage floor, so a stale/forged fill can never pass.
+    function swapWithIntent(
+        EswapRouter.SwapParams calldata params,
+        address trader,
+        EswapRouter.LendingIntent calldata intent,
+        bytes calldata signature,
+        address refundRecipient
+    ) external payable returns (bytes memory) {
+        if (block.timestamp > intent.deadline) revert EswapRouter.DeadlineExpired();
+        if (block.timestamp > params.deadline) revert EswapRouter.DeadlineExpired();
+
+        if (PoolId.unwrap(params.key.toId()) != intent.poolId) revert EswapRouter.IntentPoolMismatch();
+        if (PoolId.unwrap(params.standardPoolKey.toId()) != intent.standardPoolId) {
+            revert EswapRouter.IntentStandardPoolMismatch();
+        }
+        if (params.zeroForOne != intent.zeroForOne) revert EswapRouter.IntentDirectionMismatch();
+        if (params.amountSpecified != intent.amountSpecified) revert EswapRouter.IntentAmountMismatch();
+        if (params.leverage != intent.leverage) revert EswapRouter.IntentLeverageMismatch();
+        if (params.solver != intent.solver) revert EswapRouter.IntentSolverMismatch();
+        if (params.minAmountOut < intent.minAmountOut) revert EswapRouter.IntentSlippageBelowSignedFloor();
+
+        bytes32 digest =
+            keccak256(abi.encodePacked("\x19\x01", router.DOMAIN_SEPARATOR(), router.hashIntent(intent)));
+        if (!_isValidSignature(trader, digest, signature)) revert EswapRouter.InvalidIntentSignature();
+
+        // One intent = one fill: consume the (trader, nonce) pair.
+        bytes32 fillId = keccak256(abi.encode(trader, intent.nonce));
+        if (filledIntents[fillId]) revert EswapRouter.IntentAlreadyFilled();
+        filledIntents[fillId] = true;
+
+        // Governance-set safety rail: bound the max borrow a permissionless
+        // solver can provide per fill, even when traders sign for it.
+        if (params.leverage > 1) {
+            uint256 marginAmount = uint256(
+                int256(params.amountSpecified < 0 ? -params.amountSpecified : params.amountSpecified)
+            );
+            uint256 borrowAmount = marginAmount * uint256(params.leverage - 1);
+            uint256 cap = router.solverNotionalCap(params.solver);
+            if (cap > 0 && borrowAmount > cap) {
+                revert EswapRouter.BorrowExceedsSolverNotionalCap(borrowAmount, cap);
+            }
+        }
+
+        return router.openIntent{value: msg.value}(params, trader, refundRecipient);
+    }
+
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
         require(msg.sender == address(manager), "Not manager");
 

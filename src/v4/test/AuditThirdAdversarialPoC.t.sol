@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test, PriceFeedMock, ERC20Mock} from "./BaseV4Test.t.sol";
 import {PoolManagerCallbackMock, PoolManagerRealTokenMock} from "./mocks/PoolManagerMock.sol";
@@ -109,19 +110,31 @@ contract AuditThirdAdversarialPoC is BaseV4Test {
 
         // Victim untouched.
         assertEq(token0.balanceOf(victim), 1_000 ether, "victim balance untouched");
-        (address posTrader,,,,,,,,) = hook.positions(key.toId(), victim);
+        (address posTrader,,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), victim);
         assertEq(posTrader, address(0), "no position opened for victim");
 
         // After the victim approves the executor, a third party may act on their
         // behalf.
         vm.prank(victim);
         adapter.setExecutorApproval(attacker, true);
+
+        // Third-party opens (attacker acting for the victim) require the solver's
+        // borrow to be pre-bonded in escrow (router H-01 rule), so fund it.
+        token0.mint(solver, 1_000 ether);
+        token1.mint(solver, 1_000 ether);
+        vm.startPrank(solver);
+        token0.approve(address(router), type(uint256).max);
+        token1.approve(address(router), type(uint256).max);
+        router.depositBorrowEscrow(address(token0), 500 ether);
+        router.depositBorrowEscrow(address(token1), 500 ether);
+        vm.stopPrank();
+
         token0.mint(address(hook), 10_000 ether);
         token1.mint(address(hook), 10_000 ether);
         manager.setNextSwapDelta(-int128(int256(margin * leverage)), 47 ether);
         vm.prank(attacker);
         adapter.exactInputSingleWithLeverage(address(token0), address(token1), 3000, leverage, margin, 0, victim);
-        (posTrader,,,,,,, ,) = hook.positions(key.toId(), victim);
+        (posTrader,,,,,,, ,) = V5LegacyCompat.positions(address(hook), key.toId(), victim);
         assertEq(posTrader, victim, "position opens only after approval");
     }
 
@@ -170,11 +183,11 @@ contract AuditThirdAdversarialPoC is BaseV4Test {
 
         manager.setNextSwapDelta(48 ether, -47952000000000000000);
         vm.prank(aliceRecipient);
-        router.closePosition(address(hook), key, aliceRecipient, address(settlement), 0);
+        V5LegacyCompat.routerClosePosition(address(router), address(hook), key, aliceRecipient, address(settlement), 0);
 
         manager.setNextSwapDelta(15 ether, -47952000000000000000);
         vm.prank(malloryRecipient);
-        router.closePosition(address(hook), key, malloryRecipient, address(settlement), 0);
+        V5LegacyCompat.routerClosePosition(address(router), address(hook), key, malloryRecipient, address(settlement), 0);
 
         uint256 parked = token0.balanceOf(address(settlement));
         assertEq(parked, 55 ether, "settlement holds 40 (alice) + 15 (mallory)");
@@ -224,11 +237,11 @@ contract AuditThirdAdversarialPoC is BaseV4Test {
 
         manager.setNextSwapDelta(48 ether, -47952000000000000000);
         vm.prank(aliceRecipient);
-        router.closePosition(address(hook), key, aliceRecipient, address(settlement), 0);
+        V5LegacyCompat.routerClosePosition(address(router), address(hook), key, aliceRecipient, address(settlement), 0);
 
         manager.setNextSwapDelta(15 ether, -47952000000000000000);
         vm.prank(malloryRecipient);
-        router.closePosition(address(hook), key, malloryRecipient, address(settlement), 0);
+        V5LegacyCompat.routerClosePosition(address(router), address(hook), key, malloryRecipient, address(settlement), 0);
 
         assertEq(token0.balanceOf(address(settlement)), 55 ether, "settlement holds 55");
 
@@ -260,11 +273,11 @@ contract AuditThirdAdversarialPoC is BaseV4Test {
 
         manager.setNextSwapDelta(48 ether, -47952000000000000000);
         vm.prank(aliceRecipient);
-        router.closePosition(address(hook), key, aliceRecipient, address(settlement), 0);
+        V5LegacyCompat.routerClosePosition(address(router), address(hook), key, aliceRecipient, address(settlement), 0);
 
         manager.setNextSwapDelta(15 ether, -47952000000000000000);
         vm.prank(malloryRecipient);
-        router.closePosition(address(hook), key, malloryRecipient, address(settlement), 0);
+        V5LegacyCompat.routerClosePosition(address(router), address(hook), key, malloryRecipient, address(settlement), 0);
 
         assertEq(token0.balanceOf(address(settlement)), 55 ether, "short receipts parked");
         // D = 80 (both closed), receipts = 55 -> each order's FIXED share is 27.5.
@@ -306,10 +319,10 @@ contract AuditThirdAdversarialPoC is BaseV4Test {
         // Now they close, with a shortfall (48 + 15 = 55 receipts vs 80 principal).
         manager.setNextSwapDelta(48 ether, -47952000000000000000);
         vm.prank(aliceRecipient);
-        router.closePosition(address(hook), key, aliceRecipient, address(settlement), 0);
+        V5LegacyCompat.routerClosePosition(address(router), address(hook), key, aliceRecipient, address(settlement), 0);
         manager.setNextSwapDelta(15 ether, -47952000000000000000);
         vm.prank(malloryRecipient);
-        router.closePosition(address(hook), key, malloryRecipient, address(settlement), 0);
+        V5LegacyCompat.routerClosePosition(address(router), address(hook), key, malloryRecipient, address(settlement), 0);
 
         // Both must be counted despite the earlier scan; otherwise alice would
         // take 40 and mallory 15.
@@ -405,9 +418,10 @@ contract AuditThirdJITDrainPoC is Test {
             nonce: 1
         });
 
+        bytes memory jitSig = _signJIT(params);
         vm.prank(swapper);
         vm.expectRevert(EswapRouterExt.JitOraclePriceUnavailable.selector);
-        ext.executeJITSpotSwap(params, _signJIT(params));
+        ext.executeJITSpotSwap(params, jitSig);
     }
 
     function test_PoC_JIT_AboveCeiling_Reverts() public {
@@ -429,9 +443,10 @@ contract AuditThirdJITDrainPoC is Test {
             nonce: 1
         });
 
+        bytes memory jitSig = _signJIT(params);
         vm.prank(swapper);
         vm.expectRevert(); // JitFillAboveOracleCeiling
-        ext.executeJITSpotSwap(params, _signJIT(params));
+        ext.executeJITSpotSwap(params, jitSig);
     }
 
     function test_PoC_JIT_FairFill_Succeeds() public {
@@ -455,8 +470,9 @@ contract AuditThirdJITDrainPoC is Test {
             nonce: 1
         });
 
+        bytes memory jitSig = _signJIT(params);
         vm.prank(swapper);
-        ext.executeJITSpotSwap(params, _signJIT(params));
+        ext.executeJITSpotSwap(params, jitSig);
 
         assertEq(token1.balanceOf(swapper) - swapperBefore, 1 ether, "swapper receives fair output");
         assertEq(solverBefore - token1.balanceOf(solver), 1 ether, "solver pays fair output");

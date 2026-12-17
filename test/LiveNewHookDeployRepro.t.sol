@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
+import {V5LegacyCompat} from "../src/v4/test/V5LegacyCompat.sol";
 import {Test, console2} from "forge-std/Test.sol";
 import {EswapMarginHook} from "../src/v4/EswapMarginHook.sol";
 import {EswapRouter} from "../src/v4/EswapRouter.sol";
@@ -73,7 +74,7 @@ minAmountOut: 0
         router.swapMultiPool(params);
 
         (address t, uint256 coll, uint256 bor, uint8 lev, bool isLong,, int24 tl, int24 tu, uint128 liq) =
-            hook.positions(hookKey.toId(), freshTrader);
+            V5LegacyCompat.positions(address(hook), hookKey.toId(), freshTrader);
         console2.log("trader", vm.toString(t));
         console2.log("coll", coll);
         console2.log("bor", bor);
@@ -82,7 +83,7 @@ minAmountOut: 0
         console2.log("tickLower", int256(tl));
         console2.log("tickUpper", int256(tu));
         console2.log("liq", uint256(liq));
-        console2.log("rehypPrincipal", hook.rehypPrincipal(hookKey.toId(), freshTrader));
+        console2.log("rehypPrincipal (V5: no rehypothecation)", uint256(0));
 
         if (liq == 0) {
             // Unwrap the swallowed revert: impersonate the router and force it.
@@ -113,14 +114,14 @@ minAmountOut: 0
         } else {
             console2.log("replay SUCCEEDED");
             (,, uint256 borL, uint8 levL, bool isLongL,, int24 tlL, int24 tuL, uint128 liqL) =
-                hook.positions(hookKey.toId(), trader);
+                V5LegacyCompat.positions(address(hook), hookKey.toId(), trader);
             console2.log("post-gas-cap bor", borL);
             console2.log("post-gas-cap lev", uint256(levL));
             console2.log("post-gas-cap isLong", isLongL);
             console2.log("post-gas-cap tl", uint256(int256(tlL)));
             console2.log("post-gas-cap tu", uint256(int256(tuL)));
             console2.log("post-gas-cap liq", uint256(liqL));
-            console2.log("post-gas-cap rehyp", hook.rehypPrincipal(hookKey.toId(), trader));
+            console2.log("post-gas-cap rehyp (V5: no rehypothecation)", uint256(0));
         }
         for (uint256 i = 6; i < 9; i++) replayJsonTx(json, i);
     }

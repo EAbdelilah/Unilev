@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test, PriceFeedMock, ERC20Mock} from "./BaseV4Test.t.sol";
 import {PoolManagerCallbackMock} from "./mocks/PoolManagerMock.sol";
@@ -123,7 +124,7 @@ contract EswapTriggerOrderTest is BaseV4Test {
             closeDeadline: deadline,
             nonce: nonce,
             executorTipBps: 100,
-            positionEpoch: hook.positionEpoch(key.toId(), trader)
+            positionEpoch: V5LegacyCompat.positionEpoch(address(hook), key.toId(), trader)
         });
     }
 
@@ -146,7 +147,7 @@ contract EswapTriggerOrderTest is BaseV4Test {
     }
 
     function _collateral() internal view returns (uint256 c) {
-        (, c,,,,,,,) = hook.positions(key.toId(), trader);
+        (, c,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
     }
 
     /// @dev Returns the armed order's expiry (0 = no armed order). The public
@@ -327,7 +328,7 @@ contract EswapTriggerOrderTest is BaseV4Test {
         // market = 2.0 is well past the 2x liquidation boundary (~1.647), so the
         // position IS liquidatable — yet the signed trigger must still fire.
         _setMarket(2e18, 1e18);
-        assertTrue(hook.isPositionLiquidatable(key, trader), "position must be liquidatable");
+        assertTrue(V5LegacyCompat.isPositionLiquidatable(address(hook), key, trader), "position must be liquidatable");
 
         EswapRouterExt.TriggerOrder memory order = _order(17, 1.5e18, true, 1, block.timestamp + 1 days);
         _arm(order);
@@ -347,7 +348,7 @@ contract EswapTriggerOrderTest is BaseV4Test {
     function test_TriggerOrder_Liquidatable_NotHitStillReverts() public {
         _open();
         _setMarket(2e18, 1e18);
-        assertTrue(hook.isPositionLiquidatable(key, trader), "position must be liquidatable");
+        assertTrue(V5LegacyCompat.isPositionLiquidatable(address(hook), key, trader), "position must be liquidatable");
 
         // Trigger at 3.0 (market 2.0 < 3.0): not hit, though the position is
         // liquidatable. Must not close.

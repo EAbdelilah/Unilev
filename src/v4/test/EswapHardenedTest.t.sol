@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
+import {V5LegacyCompat} from "./V5LegacyCompat.sol";
 
 import {BaseV4Test} from "./BaseV4Test.t.sol";
 import {EswapMarginHook} from "../EswapMarginHook.sol";
@@ -40,11 +41,10 @@ contract EswapHardenedTest is BaseV4Test {
 
         hook.deployCollateral(key, address(this));
 
-        (,,,,,, int24 tickLower, int24 tickUpper, uint128 liquidity) = hook.positions(key.toId(), address(this));
-        assertTrue(liquidity > 0);
-        // Single-sided band BELOW price holding token1 (SHORT collateral):
-        // tick grid at 0 with spacing 60 -> [0 - 10*60, 0].
-        assertEq(tickLower, -600);
+        (,,,,,, int24 tickLower, int24 tickUpper, uint128 liquidity) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
+        // V5: rehypothecation removed - deployCollateral deploys no LP band.
+        assertEq(liquidity, 0);
+        assertEq(tickLower, 0);
         assertEq(tickUpper, 0);
     }
 
