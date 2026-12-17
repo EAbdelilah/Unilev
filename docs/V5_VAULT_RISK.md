@@ -60,15 +60,40 @@ production.
    mitigated by the decimals offset; the first deposit should still be seeded
    by the protocol.
 
-## Owner sign-off checklist
+## Owner sign-off (DECIDED)
 
-Before production the owner must explicitly decide/confirm:
+Recorded with the protocol owner. These are the signed-off values.
 
-- [ ] Reserve percentage (default 20%) for each debt asset.
-- [ ] Whether a per-solver or per-vault borrow cap is needed in addition to the
-      reserve (currently none beyond `availableToBorrow`).
-- [ ] Initial deposit seeding (recommended before accepting deposits).
-- [ ] `isBorrower` set only for the V5 router; `isReporter` set only for the
-      ops/timelock address.
-- [ ] `realizeShortfall` operational policy (who reports, SLA, disclosure).
-- [ ] Vault ownership transferred from the deployer to the timelock.
+- [x] **Reserve**: `liquidityReserveBps = 2000` (20%) for the USDC vault - the
+      contract default, no `setLiquidityReserveBps` call needed.
+- [x] **Extra borrow cap**: none. `availableToBorrow = cash - reserve` remains
+      the only lending limit.
+- [x] **Shortfall reporting**: ops multisig reports uncovered losses with
+      `realizeShortfall` within **24 hours** of a bad-debt event; NAV is
+      corrected on that schedule.
+- [x] **Initial seed**: **1 USDC** for the first mainnet deployment, to confirm
+      the share math on-chain before scaling. Increase after verification.
+- [x] **isReporter**: **deployer EOA** for the first deployment (fastest path);
+      MUST be moved to the ops multisig before scaling deposits.
+- [x] **isBorrower**: only the V5 router.
+
+## Exact deploy parameters
+
+| Item | Value |
+|---|---|
+| Vault asset | Base USDC `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913` |
+| `liquidityReserveBps` | 2000 (default, unchanged) |
+| Extra borrow cap | none |
+| `isBorrower` | V5 router address (`V5_ROUTER_ADDRESS`) |
+| `isReporter` | deployer EOA (migrate to ops multisig) |
+| Seed deposit | 1 USDC (1_000_000 units) from the deployer, after `setBorrower`/`setReporter` |
+| Shortfall SLA | 24h, ops multisig |
+| Ownership | factory/vault owner = timelock (post-deploy transfer) |
+
+## Post-deploy actions (tracked in the deployment checklist)
+
+- [ ] `setBorrower(V5_ROUTER_ADDRESS, true)`
+- [ ] `setReporter(deployer, true)` then `setReporter(opsMultisig, true)` + revoke the EOA before scaling
+- [ ] 1 USDC seed deposit and share-price sanity check
+- [ ] Transfer factory/vault ownership to the timelock
+- [ ] Wire monitoring for NAV, receivables, queue depth and realized losses
