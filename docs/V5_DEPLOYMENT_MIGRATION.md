@@ -35,7 +35,7 @@ Run only after V5 is ready:
 - Consent: a vault solver is the lender, so the wallet-draw consent gate does not require escrow for it.
 - Repayment: the close callback snapshots the vault asset balance before the close and attributes the inflow to the position receivable afterwards (`attributeRepayment`, clamped to the outstanding principal), keeping vault NAV consistent.
 - Attribution also runs on the full and partial liquidation branches.
-- The `LendingIntent` validation, signature check and replay ledger moved to `EswapRouterExt` (`swapWithIntent` there, `openIntent` on the router) to create EIP-170 headroom. Router runtime is now 23,961 bytes (limit 24,576); `EswapRouterExt` is 20,253.
+- The `LendingIntent` validation, signature check and replay ledger moved to `EswapRouterExt` (`swapWithIntent` there, `openIntent` on the router) to create EIP-170 headroom. Router runtime is now 23,968 bytes (limit 24,576); `EswapRouterExt` is 20,476; the hook is 24,359 (217 bytes of headroom).
 
 ## Verification status
 

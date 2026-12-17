@@ -19,8 +19,8 @@ audit package that follows it.
 | Audit brief (scope, invariants) | DONE | `docs/V5_AUDIT_BRIEF.md` |
 | Threat model | DONE | `docs/V5_AUDIT_BRIEF.md` (section "Threat model") |
 | Delta vs audited V4 baseline | DONE | `docs/V5_AUDIT_BRIEF.md` (command: `git diff c22966a..HEAD -- src/v4 ':!src/v4/test'`) |
-| Static analysis (`forge lint`) | DONE (Slither blocked) | `docs/V5_STATIC_ANALYSIS.md` |
-| Slither pass | BLOCKED - no Python in this environment | run on a Python-capable machine before launch |
+| Static analysis (`forge lint` + Slither) | DONE | `docs/V5_STATIC_ANALYSIS.md` |
+| Slither pass | DONE (via the real Python 3.12 install behind the `py` launcher) | `docs/V5_STATIC_ANALYSIS.md` |
 | Invariant/fuzz campaign | DONE | `src/v4/test/EswapV5Invariants.t.sol` |
 | External audit | DEFERRED by owner until development completes | engage 1-2 firms with the tag |
 | Bug bounty + report publication | PENDING the audit | before mainnet |

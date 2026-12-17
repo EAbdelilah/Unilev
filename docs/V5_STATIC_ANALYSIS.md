@@ -70,7 +70,64 @@ Production findings by detector (raw line counts):
    - `EswapCoWSettlement` constructor: zero router/settlement rejected.
    - Left as-is (zero is meaningful): `PriceFeed.setSequencerUptimeFeed` (zero disables the guard) and the TWAP anchor constructors (validated at deployment).
 2. `EswapLeverageAdapter` parameter shadowing - renamed `_solver` to `solver_` in `setDefaultSolver`/`setBackupSolver`.
-3. Reentrancy clusters - must be reviewed per call site during the external audit; the highest-risk ones are the settlement/payout paths in `EswapMarginHookLogic2` and vault attribution in `EswapRouter`.
+3. Reentrancy clusters - per-call-site review done (see below); no exploitable path found, the external audit should confirm it.
+
+## Reentrancy per-call-site review
+
+Slither reports 846 raw reentrancy lines on production contracts. Each cluster was
+reviewed against its guards:
+
+### EswapMarginHookLogic2 / EswapMarginHookLogic3 settlement (largest cluster)
+
+External calls: `manager.take/burn/mint` (trusted V4 PoolManager) and
+`_payOrCredit` token-transfer / native `call{value:}` to solver, liquidator and
+trader. State written afterwards: `insuranceFund`, `payoutCredits`,
+`payoutCreditsTotal`, `_clearCollateralAccounting` and the position deletes.
+
+- Every settlement entrypoint (`closePosition`, `executeLiquidation`,
+  `partialLiquidation`) is `onlyRouter`, and the router reaches them inside
+  `PoolManager.unlock`; the PoolManager lock rejects any nested unlock, so a
+  callback cannot start a second settlement.
+- Mutating hook functions are `onlyRouter`/`onlyOwner`; a callback from a token
+  or recipient has neither role.
+- `_payOrCredit` is a pull-payment: a failed transfer is credited and later
+  claimed by the recipient. `claimPayout` zeroes the credit BEFORE transferring
+  and is guarded by a transient lock, so a reentrant claim can never spend the
+  same credit twice (it can at most claim a pre-existing own credit).
+- `insuranceFund` is credited after the payout calls; reentrant readers are views
+  (`isPositionLiquidatable`) and cannot act on the transient value.
+- Residual trust assumption: non-standard ERC20 tokens (callbacks,
+  fee-on-transfer, rebasing). Pools/currencies are governance-registered.
+
+Conclusion: no exploitable reentrancy; CEI deviations are limited to
+post-transfer bookkeeping that no reentrant path can read-and-act on.
+
+### EswapRouter callbacks (`_swapCallback`, `_multiPoolOpen`, `_aggregatorPrefill`)
+
+All run inside `unlockCallback` under the PoolManager lock.
+`swapMultiPoolForAggregator` is additionally `nonReentrant`. The new
+`_drawFromVault` call targets a solver vault that consented as lender; a
+malicious vault can only reenter functions the PoolManager lock or the
+`erc20BorrowEscrow` accounting already bounds (escrow writes follow actual
+transfers - the standard token trust assumption). `_safeRefundETH` only sends
+the caller's own excess ETH.
+
+### EswapCoWSettlement
+
+`filledOrders[uid] = true` is written BEFORE `router.swapMultiPoolForSolverFunded`,
+so a reentrancy cannot double-fill an order; the batch self-call binds the solver
+to the caller first.
+
+### EswapLiquidationKeeper
+
+`router.liquidate(...)` (trusted router, health-checked in the hook) is followed
+by `isWatched[id] = false`; no payout depends on the flag's ordering.
+
+### EswapSolverVault
+
+All asset-moving functions (`borrow`, `repay`, `attributeRepayment`,
+`realizeShortfall`, `withdraw`, queue ops) carry `nonReentrant`; deposits use
+the standard ERC-4626 path.
 
 ## `unsafe-typecast` triage (91 production findings)
 
