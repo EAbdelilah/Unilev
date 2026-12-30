@@ -106,7 +106,10 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
         _checkEmergencyPause();
         PoolId poolId = key.toId();
         if (!isAuthorizedPool[poolId]) revert NotAuthorizedPool();
-        positionPoolKeys[poolId] = key;
+        // Only needed for accounting-only pools: when a standard execution
+        // pool is registered _keyForPosition already resolves it, so skipping
+        // the write saves a cold SSTORE (~20k gas) on every production open.
+        if (standardPoolKeys[poolId].tickSpacing == 0) positionPoolKeys[poolId] = key;
         if (
             Currency.unwrap(boughtCurrency) != Currency.unwrap(key.currency0)
                 && Currency.unwrap(boughtCurrency) != Currency.unwrap(key.currency1)
@@ -117,7 +120,7 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
             Currency.unwrap(boughtCurrency) == Currency.unwrap(key.currency0) ? key.currency1 : key.currency0;
         _validateOpen(key, trader, leverage, inputCurrency, marginAmount, borrowedAmount);
 
-        uint256 protocolReserve = (boughtAmount * protocolFeeFor(trader)) / 10000;
+        uint256 protocolReserve = (boughtAmount * _tieredOpenFee(trader, leverage)) / 10000;
         uint256 positionCollateral = boughtAmount - protocolReserve;
 
         positionId = ++nextPositionId;
@@ -127,7 +130,6 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
             solverFee = (protocolReserve * solverFeeShareBps) / 10000;
             if (solverFee > 0) {
                 pendingSolverFee[positionId] = solverFee;
-                pendingSolverFeeCurrencyId[positionId] = uint256(uint160(Currency.unwrap(boughtCurrency)));
                 solverFeesReserved[boughtCurrency] += solverFee;
                 emit SolverFeePendingRecorded(positionId, boughtCurrency, solverFee);
             }
@@ -149,9 +151,9 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
         if (borrowedAmount > 0) {
             uint256 tradeOIUsd = _usdValueOf(Currency.unwrap(inputCurrency), borrowedAmount);
             totalOpenInterestUSD += tradeOIUsd;
+            positionBorrowedUSD[positionId] = tradeOIUsd;
         }
 
-        positionEpochById[positionId] = ++positionEpochCounter;
         latestPositionId[poolId][trader] = positionId;
         _recordMarginOpen(key, trader, leverage, borrowedAmount, boughtCurrency, positionCollateral, inputCurrency, positionId);
 
@@ -270,8 +272,7 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
         if (d == 0) d = 18;
         try priceFeed.getAmountInUsd(token, 10 ** uint256(d)) returns (uint256 price18) {
             if (price18 != 0) {
-                cachedPriceUsd[token] = price18;
-                cachedPriceAt[token] = block.timestamp;
+                cachedOracleMark[token] = (price18 << 32) | uint32(block.timestamp);
                 emit PriceCached(token, price18);
             }
         } catch {}
@@ -316,7 +317,9 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
     }
 
     function _collateralCurrency(Position memory pos, PoolKey calldata key) internal view returns (Currency) {
-        Currency base = baseCurrency[key.toId()];
+        // Use pos.poolId (hook pool id) when available; key.toId() fallback for open-path calls.
+        PoolId pid = PoolId.unwrap(pos.poolId) == bytes32(0) ? key.toId() : pos.poolId;
+        Currency base = baseCurrency[pid];
         if (Currency.unwrap(base) == address(0)) base = key.currency0;
         if (pos.isLong) return base;
         return Currency.unwrap(base) == Currency.unwrap(key.currency0) ? key.currency1 : key.currency0;
@@ -463,6 +466,16 @@ function _isLong(PoolKey calldata key, Currency boughtCurrency) internal view re
     function protocolFeeFor(address trader) public view returns (uint256) {
         uint256 custom = addressProtocolFeeBps[trader];
         return custom > 0 ? custom : reserveFactor;
+    }
+
+    /// @dev Leverage-tiered open fee: base fee scales with leverage/2 (2x keeps
+    ///      the configured reserveFactor; 5x = 2.5x, 10x = 5x, 20x = 10x),
+    ///      hard-capped at the 100 bps protocol maximum.
+    function _tieredOpenFee(address trader, uint256 leverage) internal view returns (uint256) {
+        uint256 base = protocolFeeFor(trader);
+        uint256 mult = leverage > 2 ? leverage : 2;
+        uint256 fee = (base * mult) / 2;
+        return fee > 100 ? 100 : fee;
     }
 
     function _validateOpen(

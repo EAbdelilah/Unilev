@@ -46,6 +46,35 @@ Summary (production only): 23 files changed, +2434 / -1745. Key structural chang
 - `EswapFlashVault` folded into `EswapSolverVault`;
 - router split extended: intent validation moved to `EswapRouterExt`.
 
+### Post-candidate delta: fee model and gas round (uncommitted)
+
+After `v5-audit-candidate`, the working tree adds the revenue levers described
+in `docs/V5_FEE_MODEL.md`:
+
+- Vault mudarabah profit share (`profitShareBps`, 10% to treasury) via
+  reporter-only `attributeProfit` (requires fully-repaid principal), plus
+  instant-withdraw `ujrah` (`instantWithdrawFeeBps`, 0.10%, queued redemptions
+  exempt). Router attributes principal repayment (capped to owed) from observed
+  settlement inflow; profit is explicit reporter input, not inferred from a raw
+  vault-wide balance delta.
+- Voluntary-close profit share (10% of trader net profit, solver/protocol split
+  via `solverFeeShareBps`; protocol cut claim-backed); degrades to zero, never
+  blocks close.
+- Leverage-tiered open fee (base * max(leverage,2)/2, capped 100 bps).
+- Liquidation reward split 90/10 insurance/protocol in full and partial
+  liquidation (30 bps of surplus to `protocolFees`).
+- Optional rail service fee on `EswapSettlement`, `EswapCoWSettlement`,
+  `EswapUniswapXSettlement`, `EswapOneInchFusionSettlement` (default 0, cap 100
+  bps of margin, charged to solver/filler, owner-only setters). CoW settlement
+  is now `Ownable`.
+- Gas/storage round: removed `pendingSolverFeeCurrencyId` and
+  `positionEpochById`/`positionEpochCounter` (epoch = active `positionId`),
+  merged cached oracle price/timestamp into one `cachedOracleMark` slot, skip
+  `positionPoolKeys` write when a standard execution pool exists. Hook and
+  `EswapMarginHookLogicStorage` mirror the removals.
+- Off-chain relay netting fee/rebate fields (`scripts/lib/netting.ts`,
+  `scripts/server/intentRelay.ts`); no contract change.
+
 ## Trust model
 
 | Actor | Trust |
@@ -73,7 +102,7 @@ Summary (production only): 23 files changed, +2434 / -1745. Key structural chang
 |---|---|---|---|
 | 1 | Solver principal is repaid before any trader payout | `_settle`/`_settlePartial` ordering, `totalPayout` clamp | unit tests, settlement PoCs |
 | 2 | No rehypothecation: collateral never leaves the hook's accounting | `deployCollateral` no-op, `Position.liquidity == 0` | V5 unit tests (band assertions flipped) |
-| 3 | A position epoch is never reused; closed epochs are zero | `positionEpochCounter` monotonic write, delete on close | `EswapV5EpochInvariants` |
+| 3 | A position epoch (the monotonic, never-reused active `positionId`) is never reused; closed positions are cleared | `nextPositionId` monotonic write, delete on close | `EswapV5EpochInvariants` |
 | 4 | Vault NAV == cash + outstanding principal receivables | `totalAssets` definition, borrow/repay/attribute/shortfall | `EswapV5VaultInvariants` |
 | 5 | A borrower can never withdraw or lend the reserve | `availableToBorrow`/`_withdraw` reserve checks | `EswapV5VaultInvariants` |
 | 6 | Insurance fund is claim-backed (`insuranceFund <= ERC-6909 claims held`) | `_settle` burn+take, `_creditStrandedYield`, `seedInsuranceFund` | unit tests |
@@ -84,6 +113,10 @@ Summary (production only): 23 files changed, +2434 / -1745. Key structural chang
 | 11 | A `LendingIntent` can be filled at most once | `filledIntents` on the ext | intent tests |
 | 12 | Position owner is the trader recorded at open | `ownerOfPosition`, NFT mint | position tests |
 | 13 | The hook can never pay out more than it holds for a currency | `payableAmount` clamp, non-reverting `_payOrCredit` | settlement tests |
+| 14 | Fee/tax ordering never strands a close or lets a fee exceed the payer's payout | `_closeProfitShare` zero-fallback + `payableAmount` clamps; fee computed on net profit only | `EswapV5FeeModelTest` |
+| 15 | Every protocol fee cut is backed by an ERC-6909 claim | `_settleToManager` + `manager.mint` for close profit and liquidation cuts | `EswapV5FeeModelTest`, `sweepableResidue` tests |
+| 16 | Vault profit attribution cannot double-count profit as receivable; mudarabah split conserves assets | `attributeProfit` requires `positionPrincipal == 0`; `protocolShare + lpShare == profit` | `EswapV5SolverVault.t.sol`, `EswapV5Invariants` |
+| 17 | Rail fees never exceed the owner cap and default off; fee is forwarded in the same token as the margin | `FeeTooHigh` cap 100, default 0, direct transfer to `feeRecipient` | settlement tests |
 
 ## Threat model (attack classes)
 
@@ -96,7 +129,8 @@ Summary (production only): 23 files changed, +2434 / -1745. Key structural chang
 7. **Storage/upgrade hazards** - the hook and logic contracts share one layout by mirroring; any mismatch is critical. To review: `EswapMarginHookLogicStorage` vs `EswapMarginHook` declarations, appended slots.
 8. **EIP-170 module split** - a selector routed through the fallback to the wrong logic, or an owner-only function exposed by the fallback allowlist.
 9. **Settlement accounting** - pro-rata receipts, skipped orders, epoch races, stranded principal.
-10. **Native ETH handling** - msg.value accounting, refunds, ERC-6909 native claims.
+10. **Native ETH handling** - msg.value accounting, refunds, ERC-6909 native claims. Rail fee on native `EswapSettlement.fill` requires `msg.value == notional + railFee` and forwards the fee via a raw call (`FeeTransferFailed` on failure). To review: recipient reentrancy/gas griefing and exact-value checks.
+10b. **Fee accounting** - close-profit conversion (USD profit -> debt-token fee) uses the oracle; stale/reverting oracle degrades fee to 0; solver-cut overflow folds into the protocol cut; tiered open fee for 1x/2x and the 100 bps cap; vault `attributeProfit` is reporter-trusted and assumes tokens already sit in the vault (a malicious reporter could burn NAV via `realizeShortfall`, same existing trust assumption as reporter role).
 11. **Denial of service** - reverting recipients (mitigated by credit-on-failure), blacklists, keeper races.
 12. **Keeper automation** - stale quotes, double liquidation, watch list abuse.
 

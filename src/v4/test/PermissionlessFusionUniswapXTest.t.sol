@@ -85,7 +85,9 @@ contract PermissionlessFusionUniswapXTest is Test, IUnlockCallback {
 
     function setUp() public {
         string memory rpcUrl = vm.envOr("BASE_RPC_URL", string("https://mainnet.base.org"));
-        vm.createSelectFork(rpcUrl);
+        try vm.createSelectFork(rpcUrl) returns (uint256) {} catch {
+            vm.skip(true);
+        }
         if (block.chainid != 8453) return;
 
         trader = vm.addr(traderPk);

@@ -27,7 +27,7 @@ import {TransientStorage} from "./libraries/TransientStorage.sol";
  * @notice Second half of the EIP-170 split of the hook's heavyweight execution
  *         logic. Holds the close / liquidation / partial-liquidation / rebalance
  *         family (unwind + settle engine) that previously lived in
- *         EswapMarginHookLogic, which was 30,528 bytes — over the 24,576-byte
+ *         EswapMarginHookLogic, which was 30,528 bytes ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â over the 24,576-byte
  *         runtime cap and undeployable on a real chain.
  *
  * @dev Storage layout is inherited from EswapMarginHookLogicStorage (identical
@@ -57,6 +57,14 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
         if (msg.sender != address(manager)) revert NotPoolManager();
         _;
     }
+
+    /// @notice Performance share of a trader's realized net profit on a voluntary
+    ///         close (bps). Profit-contingent: losing closes pay nothing. Split
+    ///         with the financing solver via `solverFeeShareBps`.
+    uint256 internal constant CLOSE_PROFIT_SHARE_BPS = 1000; // 10%
+    event CloseProfitFeeTaken(
+        uint256 indexed positionId, Currency indexed debtCurrency, uint256 protocolCut, uint256 solverCut
+    );
 
     constructor(IPoolManager _manager, IPriceFeedLogic _priceFeed) BaseHook(_manager) {
         priceFeed = _priceFeed;
@@ -102,6 +110,7 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
             address(0),
             0,
             netToTrader,
+            minAmountOut,
             pos.borrowedAmount,
             bandProceeds
         );
@@ -161,6 +170,7 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
             liquidator,
             liqReward,
             afterSolver - liqReward,
+            0,
             pos.borrowedAmount,
             bandProceeds
         );
@@ -178,6 +188,7 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
         address liquidator,
         uint256 liquidatorReward,
         uint256 traderPayout,
+        uint256 minAmountOut,
         uint256 borrowedAmount,
         uint256 extraProceeds
     ) internal {
@@ -186,6 +197,18 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
         // joins the payout pool without another PoolManager take.
         if (receivedAmount > 0) {
             manager.take(debtCurrency, address(this), receivedAmount);
+        }
+        // Close profit share: on a voluntary, profitable close carve a share of
+        // the trader's net profit and split it between the protocol (treasury)
+        // and the financing solver (or solver vault). Losing closes and
+        // liquidations pay nothing.
+        uint256 netTraderPayout = traderPayout;
+        uint256 profitProtocolCut;
+        uint256 profitSolverCut;
+        if (liquidator == address(0) && traderPayout > 0) {
+            (netTraderPayout, profitProtocolCut, profitSolverCut) =
+                _closeProfitShare(positionId, solver, debtCurrency, traderPayout);
+            if (netTraderPayout < minAmountOut) revert SlippageExceeded(netTraderPayout, minAmountOut);
         }
         SolverDebt storage debt = solverDebts[positionId][solver];
         uint256 totalPayout = debt.principal + debt.accumulatedYield;
@@ -200,7 +223,7 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
         // [FIX C-7] Physical tokens available to cover the solver/trader claims:
         // the unwind proceeds plus whatever the insurance fund covers from the
         // shortfall. Any gap the insurance fund cannot cover is RECORDED as
-        // protocol bad debt instead of reverting — a reverted close/liquidation
+        // protocol bad debt instead of reverting ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â a reverted close/liquidation
         // would strand the position (and the trader's collateral) forever.
         uint256 payableAmount = receivedAmount + extraProceeds;
         if (totalPayout > 0) {
@@ -241,18 +264,28 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
                 // [AUDIT F-08] Non-reverting: a blacklisted solver (often the
                 // settlement contract) must not freeze every position it funded.
                 _payOrCredit(debtCurrency, solver, solverPayout);
+                // Financing solver's share of the close profit fee.
+                if (profitSolverCut > 0) {
+                    if (profitSolverCut <= payableAmount) {
+                        payableAmount -= profitSolverCut;
+                        _payOrCredit(debtCurrency, solver, profitSolverCut);
+                    } else {
+                        profitProtocolCut += profitSolverCut;
+                        profitSolverCut = 0;
+                    }
+                }
             }
         }
         // [P2#8] Optional executor incentive: a bps share of the post-solver surplus
         // (= liquidatorReward + traderPayout) paid DIRECTLY to the liquidator in
         // the debt currency BEFORE the insurance credit/trader payout. Close calls
-        // with liquidator == address(0) → never paid.
+        // with liquidator == address(0) ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ never paid.
         // [AUDIT F-07] FLOORED at LIQUIDATOR_MIN_INCENTIVE_BPS: leaving
         // `liquidatorIncentiveBps` at 0 used to make every liquidation strictly
         // -EV for a third party, so insolvency (badDebt) was the rational outcome
         // and liveness depended on a permissioned team keeper. The bounty is
         // event-driven (a share of the realised surplus), so 0% carry is
-        // preserved — nobody is paid for the passage of time.
+        // preserved ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â nobody is paid for the passage of time.
         if (liquidator != address(0)) {
             uint256 effBps =
                 liquidatorIncentiveBps > LIQUIDATOR_MIN_INCENTIVE_BPS ? liquidatorIncentiveBps : LIQUIDATOR_MIN_INCENTIVE_BPS;
@@ -277,16 +310,30 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
             uint256 liqCredit = liquidatorReward > payableAmount ? payableAmount : liquidatorReward;
             if (liqCredit > 0) {
                 payableAmount -= liqCredit;
-                insuranceFund[debtCurrency] += liqCredit;
+                // 100% of liquidation reward goes to insurance fund.
                 uint256 claimId = uint256(uint160(Currency.unwrap(debtCurrency)));
+                insuranceFund[debtCurrency] += liqCredit;
                 _settleToManager(debtCurrency, liqCredit);
                 manager.mint(address(this), claimId, liqCredit);
             }
         }
+        // Protocol cut of the close profit fee: park it as a PoolManager claim
+        // (same backing as every other protocol fee) so withdrawProtocolFee can
+        // pull it and sweepableResidue keeps counting it as an obligation.
+        if (profitProtocolCut > 0) {
+            if (profitProtocolCut > payableAmount) profitProtocolCut = payableAmount;
+            if (profitProtocolCut > 0) {
+                payableAmount -= profitProtocolCut;
+                protocolFees[debtCurrency] += profitProtocolCut;
+                _settleToManager(debtCurrency, profitProtocolCut);
+                manager.mint(address(this), uint256(uint160(Currency.unwrap(debtCurrency))), profitProtocolCut);
+                emit CloseProfitFeeTaken(positionId, debtCurrency, profitProtocolCut, profitSolverCut);
+            }
+        }
         // [FIX C-7] Never transfer the trader more than the physical tokens still
         // available after the solver claim.
-        if (traderPayout > 0) {
-            uint256 finalTraderPayout = traderPayout > payableAmount ? payableAmount : traderPayout;
+        if (netTraderPayout > 0) {
+            uint256 finalTraderPayout = netTraderPayout > payableAmount ? payableAmount : netTraderPayout;
             if (finalTraderPayout > 0) {
                 payableAmount -= finalTraderPayout;
                 // [AUDIT F-08] Non-reverting: a trader with a reverting `receive()`
@@ -299,11 +346,11 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
         if (borrowedAmount > 0) {
             // [PHASE-0 FIX] Never-reverting open-interest release. The old
             // `_usdValueOf(...)` call here reverted `StalePrice` /
-            // `OraclePriceOutOfBounds`, unwinding the ENTIRE settlement —
-            // including the payout transfer above — and stranding the trader's
+            // `OraclePriceOutOfBounds`, unwinding the ENTIRE settlement ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â
+            // including the payout transfer above ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â and stranding the trader's
             // collateral whenever the feed was unhealthy. A counter decrement
             // must never be able to block a trader's exit.
-            _releaseOpenInterest(Currency.unwrap(debtCurrency), borrowedAmount);
+            _releaseOpenInterest(positionId, Currency.unwrap(debtCurrency), borrowedAmount, borrowedAmount);
             // [FIX] Keep totalBorrowedByToken in sync: it was previously only
             // incremented on open (registerMarginOpen) and never decremented on
             // close/liquidation, so the ledger drifted upward over time.
@@ -313,19 +360,16 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
         totalCollateralUSDRunning =
             EswapMarginLib.saturatingSub(totalCollateralUSDRunning, positionCollateralUSD[positionId]);
         delete positionCollateralUSD[positionId];
+        delete positionBorrowedUSD[positionId];
         {
             uint256 pendingFee = pendingSolverFee[positionId];
             if (pendingFee > 0) {
-                uint256 cid = pendingSolverFeeCurrencyId[positionId];
                 pendingSolverFee[positionId] = 0;
-                pendingSolverFeeCurrencyId[positionId] = 0;
-                Currency feeCurrency = Currency.wrap(address(uint160(cid)));
-                solverFeesReserved[feeCurrency] -= pendingFee;
-                protocolFees[feeCurrency] += pendingFee;
+                solverFeesReserved[collateralCurrency] -= pendingFee;
+                protocolFees[collateralCurrency] += pendingFee;
             }
         }
         if (positionNft != address(0)) { try IPositionNFT(positionNft).burn(positionId) {} catch {} }
-        delete positionEpochById[positionId];
         delete positions[positionId];
         delete solverDebts[positionId][solver];
         delete positionSolver[positionId];
@@ -391,7 +435,7 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
     ///      recipient into claim-backed insurance. The raw tokens are still in
     ///      the hook's wallet, so they are settled back into the PoolManager and
     ///      the equivalent ERC-6909 claim is minted to the hook BEFORE the ledger
-    ///      is credited — exactly like the liquidation-reward path in `_settle`
+    ///      is credited ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â exactly like the liquidation-reward path in `_settle`
     ///      and `seedInsuranceFund`. This keeps
     ///      `insuranceFund <= manager.balanceOf(hook, claimId)` (minus the fee
     ///      reservation) so coverage can actually be burned and
@@ -473,7 +517,7 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
         // CIRCUIT_BREAKER_BPS instead of reverting. The previous bare
         // `getAmountInUsd` meant ANY feed fault (sequencer restart grace, stale
         // heartbeat, depeg band) disabled every liquidation while `closePosition`
-        // — which touches no oracle — kept working: a free American option for
+        // ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â which touches no oracle ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â kept working: a free American option for
         // the trader and pure bad debt for the protocol.
         return EswapMarginLib.isLiquidatable(
             collateralValueUsd + debtLegUsd,
@@ -493,6 +537,13 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
         return (collateralValueUsd, 0, cached);
     }
 
+    /// @dev Unpacks the cached oracle mark (price high 224 bits, timestamp low 32).
+    function _cachedMark(address token) internal view returns (uint256 price, uint256 at) {
+        uint256 mark = cachedOracleMark[token];
+        price = mark >> 32;
+        at = uint32(mark);
+    }
+
     /// @dev [AUDIT F-04 liveness] True when `token` can be priced: either the
     ///      live feed answers with a non-zero value, or a cached mark exists.
     ///      Used by view/gate paths that must degrade to `false` instead of
@@ -505,7 +556,8 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
                 if (value != 0) return true;
             } catch {}
         }
-        return cachedPriceUsd[token] != 0 && (block.timestamp - cachedPriceAt[token] <= MAX_CACHED_PRICE_AGE);
+        (uint256 markPrice, uint256 markAt) = _cachedMark(token);
+        return markPrice != 0 && (block.timestamp - markAt <= MAX_CACHED_PRICE_AGE);
     }
 
     /// @dev [AUDIT F-05] Live oracle value, or the last cached mark when the live
@@ -519,9 +571,8 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
                 return (value, false);
             } catch {}
         }
-        uint256 perWhole = cachedPriceUsd[token];
-        if (perWhole == 0) revert OraclePriceUnavailable();
-        if (block.timestamp - cachedPriceAt[token] > MAX_CACHED_PRICE_AGE) revert OraclePriceUnavailable();
+        (uint256 perWhole, uint256 markAt) = _cachedMark(token);
+        if (perWhole == 0 || block.timestamp - markAt > MAX_CACHED_PRICE_AGE) revert OraclePriceUnavailable();
         uint8 d = tokenDecimals[token];
         if (d == 0) d = 18;
         usd = FullMath.mulDiv(amount, perWhole, 10 ** uint256(d));
@@ -538,8 +589,7 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
         if (d == 0) d = 18;
         try priceFeed.getAmountInUsd(token, 10 ** uint256(d)) returns (uint256 price18) {
             if (price18 != 0) {
-                cachedPriceUsd[token] = price18;
-                cachedPriceAt[token] = block.timestamp;
+                cachedOracleMark[token] = (price18 << 32) | uint32(block.timestamp);
                 emit PriceCached(token, price18);
             }
         } catch {}
@@ -581,7 +631,7 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
         PoolKey memory sk = standardPoolKeys[poolId];
         if (Currency.unwrap(sk.currency1) != address(0)) return sk;
         // [FIX M-9] When requireStandardPoolKey is set, a position must
-        // have a configured standard (deep) pool — no silent fallback to the
+        // have a configured standard (deep) pool ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â no silent fallback to the
         // hook's own accounting pool.
         if (requireStandardPoolKey) revert InvalidStandardPoolKey();
         return key;
@@ -595,7 +645,8 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
     }
 
     function _collateralCurrency(Position memory pos, PoolKey memory key) internal view returns (Currency) {
-        Currency base = baseCurrency[key.toId()];
+        // Use pos.poolId (hook pool id) - key may be the standard pool key whose id differs.
+        Currency base = baseCurrency[pos.poolId];
         if (Currency.unwrap(base) == address(0)) base = key.currency0;
         if (pos.isLong) return base;
         return Currency.unwrap(base) == Currency.unwrap(key.currency0) ? key.currency1 : key.currency0;
@@ -618,13 +669,13 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
     /// @dev Unwind-settle a removed LP band. Swaps back only the collateral the
     ///      hook ACTUALLY holds: the band's collateral-currency return PLUS the
     ///      share that never left the accounting pool
-    ///      (`collateralAmount - deployedPrincipal`) — never the book
+    ///      (`collateralAmount - deployedPrincipal`) ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â never the book
     ///      `collateralAmount`, which drifts with the price (FIX C-14). When no
     ///      band was ever deployed, the full book `collateralAmount` sits in the
     ///      accounting pool and is the correct unwind quantity. Then settles the
     ///      transient delta. Returns (`receivedAmount`, `bandProceeds`): the
     ///      unwind-swap output plus the value the band returned in the DEBT
-    ///      currency (FIX C-1 — already held physically, so the caller just adds
+    ///      currency (FIX C-1 ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â already held physically, so the caller just adds
     ///      it to the payout pool).
     /// @dev V5: no rehypothecation band. Collateral is held by hook; unwind swaps it directly.
     function _unwindSimple(
@@ -832,13 +883,22 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
     ///      counter WITHOUT ever reverting. `PriceFeed._getValidatedPrice`
     ///      reverts `StalePrice` / `OraclePriceOutOfBounds`, so a bare
     ///      `getAmountInUsd` on the close/liquidation path made an entire
-    ///      settlement revert — stranding the trader's collateral and blocking
-    ///      the exit — over what is only a counter update. Degrades to no-op when
+    ///      settlement revert ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â stranding the trader's collateral and blocking
+    ///      the exit ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â over what is only a counter update. Degrades to no-op when
     ///      the feed is unhealthy, leaving `totalOpenInterestUSD` conservatively
     ///      HIGH and therefore under-allocating OI capacity. Deliberately NOT
     ///      used on the open path, where a stale feed must still hard-block entry.
-    function _releaseOpenInterest(address token, uint256 amount) internal {
-        if (amount == 0 || address(priceFeed) == address(0)) return;
+    function _releaseOpenInterest(uint256 positionId, address token, uint256 amount, uint256 totalBorrowed) internal {
+        if (amount == 0) return;
+        uint256 stored = positionBorrowedUSD[positionId];
+        if (stored > 0) {
+            uint256 releaseUsd = totalBorrowed == 0 ? stored : FullMath.mulDiv(stored, amount, totalBorrowed);
+            if (releaseUsd > stored) releaseUsd = stored;
+            positionBorrowedUSD[positionId] = stored - releaseUsd;
+            totalOpenInterestUSD = EswapMarginLib.saturatingSub(totalOpenInterestUSD, releaseUsd);
+            return;
+        }
+        if (address(priceFeed) == address(0)) return;
         try priceFeed.getAmountInUsd(token, amount) returns (uint256 usd) {
             totalOpenInterestUSD = EswapMarginLib.saturatingSub(totalOpenInterestUSD, usd);
         } catch {
@@ -862,10 +922,55 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
         return custom > 0 ? custom : reserveFactor;
     }
 
+    /// @dev Leverage-tiered open fee: base fee scales with leverage/2 (2x keeps
+    ///      the configured reserveFactor; 5x = 2.5x, 10x = 5x, 20x = 10x),
+    ///      hard-capped at the 100 bps protocol maximum. Higher-leverage opens
+    ///      consume more solver/vault financing capacity, so they carry more fee.
+    function _tieredOpenFee(address trader, uint256 leverage) internal view returns (uint256) {
+        uint256 base = _protocolFeeFor(trader);
+        uint256 mult = leverage > 2 ? leverage : 2;
+        uint256 fee = (base * mult) / 2;
+        return fee > 100 ? 100 : fee;
+    }
+
+    /// @dev Close profit share helper. Returns the trader payout net of the
+    ///      performance share plus the protocol and solver cuts. Degrades to
+    ///      zero fee (never blocks a close) when no price or basis is available.
+    function _closeProfitShare(uint256 positionId, address solver, Currency debtCurrency, uint256 traderPayout)
+        internal
+        returns (uint256 netTraderPayout, uint256 protocolCut, uint256 solverCut)
+    {
+        netTraderPayout = traderPayout;
+        if (address(priceFeed) == address(0)) return (netTraderPayout, 0, 0);
+        uint256 basisUsd = positionCollateralUSD[positionId];
+        uint256 leverage = positions[positionId].leverage;
+        if (basisUsd == 0 || leverage == 0) return (netTraderPayout, 0, 0);
+        uint256 payoutUsd;
+        try priceFeed.getAmountInUsd(Currency.unwrap(debtCurrency), traderPayout) returns (uint256 value) {
+            payoutUsd = value;
+        } catch {
+            return (netTraderPayout, 0, 0);
+        }
+        uint256 marginUsd = basisUsd / leverage;
+        if (payoutUsd <= marginUsd) return (netTraderPayout, 0, 0);
+        uint256 feeUsd = ((payoutUsd - marginUsd) * CLOSE_PROFIT_SHARE_BPS) / 10000;
+        uint256 feeTokens = FullMath.mulDiv(feeUsd, traderPayout, payoutUsd);
+        if (feeTokens == 0) return (netTraderPayout, 0, 0);
+        if (feeTokens > traderPayout) feeTokens = traderPayout;
+        netTraderPayout = traderPayout - feeTokens;
+        uint256 share = solverFeeShareBps;
+        if (solver != address(0) && share > 0) {
+            solverCut = (feeTokens * share) / 10000;
+            protocolCut = feeTokens - solverCut;
+        } else {
+            protocolCut = feeTokens;
+        }
+    }
+
     /// @dev [EIP-170 rebalance] Hosted here (instead of EswapMarginHook, which had
     ///       creaked past the 24,576 runtime cap) so the router's unlocks can open
     ///       positions. Mirrors the semantics previously living in the hook: the
-    ///       PoolManager invokes this via the hook's fallback → delegatecall, so it
+    ///       PoolManager invokes this via the hook's fallback ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ delegatecall, so it
     ///       runs against the hook's shared storage and transient slots.
     function afterSwap(address, PoolKey memory key, IPoolManager.SwapParams calldata params, BalanceDelta delta, bytes calldata data)
         external
@@ -902,19 +1007,21 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
             // (the custodian) inside the unlock callback. No mint here: minting in
             // afterSwap would create an unpayable -amount delta for the hook against
             // the real PoolManager (CurrencyNotSettled at unlock exit).
-            uint256 protocolReserve = (boughtAmount * _protocolFeeFor(trader)) / 10000;
+            uint256 levRaw = _getKey(LEVERAGE_BASE, trader).tloadUint();
+            uint256 protocolReserve = (boughtAmount * _tieredOpenFee(trader, levRaw)) / 10000;
             uint256 positionCollateral = boughtAmount - protocolReserve;
 
             uint256 positionId = ++nextPositionId;
             latestPositionId[key.toId()][trader] = positionId;
-            positionPoolKeys[key.toId()] = key;
+            // See registerMarginOpen: skip the cold SSTORE when a standard
+            // execution pool is already registered for this pool.
+            if (standardPoolKeys[key.toId()].tickSpacing == 0) positionPoolKeys[key.toId()] = key;
 
             uint256 solverFee;
             if (borrow > 0 && solverFeeShareBps > 0 && protocolReserve > 0) {
                 solverFee = (protocolReserve * solverFeeShareBps) / 10000;
                 if (solverFee > 0) {
                     pendingSolverFee[positionId] = solverFee;
-                    pendingSolverFeeCurrencyId[positionId] = uint256(uint160(Currency.unwrap(boughtCurrency)));
                     solverFeesReserved[boughtCurrency] += solverFee;
                     emit SolverFeePendingRecorded(positionId, boughtCurrency, solverFee);
                 }
@@ -940,15 +1047,15 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
             if (borrow > 0) {
                 uint256 tradeOIUsd = _usdValueOf(Currency.unwrap(borrowedToken), borrow);
                 totalOpenInterestUSD += tradeOIUsd;
+                positionBorrowedUSD[positionId] = tradeOIUsd;
             }
 
-            positionEpochById[positionId] = ++positionEpochCounter;
             positions[positionId] = Position({
                 poolId: key.toId(),
                 trader: trader,
                 collateralAmount: positionCollateral,
                 borrowedAmount: borrow,
-                leverage: uint8(_getKey(LEVERAGE_BASE, trader).tloadUint()),
+                leverage: uint8(levRaw),
                 isLong: _isLong(key, boughtCurrency),
                 liquidationSqrtPrice: 0,
                 tickLower: 0,

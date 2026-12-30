@@ -374,4 +374,73 @@ contract EswapSettlementTest is BaseV4Test {
         vm.expectRevert(EswapSettlement.InvalidLeverage.selector);
         settlement.fill(keccak256("bad-lev-21"), badLev21, "");
     }
+
+    // --- Revenue lever: settlement-rail service fee ---
+
+    function test_RailFee_Setters_OnlyOwner_Caps_And_Recipient() public {
+        assertEq(settlement.protocolFeeBps(), 0, "fee defaults off");
+        assertEq(settlement.feeRecipient(), address(this), "fee recipient defaults to deployer");
+
+        vm.prank(makeAddr("stranger"));
+        vm.expectRevert();
+        settlement.setProtocolFeeBps(1);
+
+        vm.expectRevert(EswapSettlement.FeeTooHigh.selector);
+        settlement.setProtocolFeeBps(101);
+
+        vm.expectEmit(true, false, false, true, address(settlement));
+        emit EswapSettlement.ProtocolFeeBpsSet(50);
+        settlement.setProtocolFeeBps(50);
+        assertEq(settlement.protocolFeeBps(), 50);
+        settlement.setProtocolFeeBps(100);
+
+        vm.expectRevert(EswapSettlement.ZeroAddress.selector);
+        settlement.setFeeRecipient(address(0));
+
+        address newRecipient = makeAddr("railFeeRecipient");
+        vm.expectEmit(true, false, false, true, address(settlement));
+        emit EswapSettlement.FeeRecipientSet(newRecipient);
+        settlement.setFeeRecipient(newRecipient);
+        assertEq(settlement.feeRecipient(), newRecipient);
+    }
+
+    function test_RailFee_Erc20_ChargedToFillerAndForwarded() public {
+        address feeRecipient = makeAddr("railFeeRecipient");
+        settlement.setProtocolFeeBps(50); // 0.5% of margin
+        settlement.setFeeRecipient(feeRecipient);
+
+        bytes32 orderId = keccak256("fee-order-erc20");
+        uint256 margin = 10 ether;
+        uint8 leverage = 5;
+        uint256 notional = margin * uint256(leverage);
+        uint256 expectedFee = (margin * 50) / 10_000;
+
+        uint256 fillerBefore = token0.balanceOf(filler);
+        uint256 feeBefore = token0.balanceOf(feeRecipient);
+
+        vm.expectEmit(true, true, true, true, address(settlement));
+        emit EswapSettlement.RailFeeCharged(orderId, filler, address(token0), expectedFee);
+
+        vm.prank(filler);
+        settlement.fill(orderId, _originData(margin, 0), "");
+
+        assertEq(token0.balanceOf(feeRecipient) - feeBefore, expectedFee, "fee forwarded to recipient");
+        assertEq(fillerBefore - token0.balanceOf(filler), notional + expectedFee, "filler pays notional + fee");
+        (, uint256 collateral,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
+        assertGt(collateral, 0, "position still opened");
+    }
+
+    function test_RailFee_DefaultZero_ChargesNothing() public {
+        bytes32 orderId = keccak256("fee-order-zero");
+        uint256 margin = 10 ether;
+        uint256 notional = margin * 5;
+        uint256 fillerBefore = token0.balanceOf(filler);
+        uint256 recipientBefore = token0.balanceOf(settlement.feeRecipient());
+
+        vm.prank(filler);
+        settlement.fill(orderId, _originData(margin, 0), "");
+
+        assertEq(fillerBefore - token0.balanceOf(filler), notional, "only notional charged");
+        assertEq(token0.balanceOf(settlement.feeRecipient()), recipientBefore, "no fee with default 0 bps");
+    }
 }

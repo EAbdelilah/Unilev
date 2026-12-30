@@ -94,7 +94,7 @@ contract EswapOpenInterestCapsTest is BaseV4Test {
         // aggregate cap -- preserved original semantics saturate immediately.
         _open(traderA, 51_000 ether, 3);
 
-        uint256 tvlExpected = (153_000 ether * 9990) / 10000; // 10bps open fee shaves collateral
+        uint256 tvlExpected = (153_000 ether * 9985) / 10000; // 15 bps tiered fee at 3x shaves collateral
         (bool active, uint256 tvl, uint256 oi, uint256 maxSingle, uint256 remaining) = hook.openInterestCapacity();
         assertTrue(active, "caps activate past the floor");
         assertEq(tvl, tvlExpected);

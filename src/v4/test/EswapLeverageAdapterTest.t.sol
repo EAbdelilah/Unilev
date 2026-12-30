@@ -126,7 +126,7 @@ contract EswapLeverageAdapterTest is BaseV4Test {
         assertEq(posTrader, user);
         assertEq(posLeverage, 5);
         assertEq(borrowed, 40 ether);
-        assertEq(collateral, (48 ether * 9990) / 10000); // 0.1% fee
+        assertEq(collateral, (48 ether * 9975) / 10000); // 25 bps tiered fee at 5x
         assertEq(liquidity, 0, "V5: no rehypothecation band deployed");
     }
 

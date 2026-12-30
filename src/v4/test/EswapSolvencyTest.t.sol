@@ -97,12 +97,12 @@ contract EswapSolvencyTest is BaseV4Test {
         priceFeed.setPrice(address(token0), 1e18);
         // pos: isLong=false, collateral=token1 @ $0.5, borrow=token0 @ $1
         // collateral value = 4.8 * 0.5 = 2.4, borrow value = 4 * 1 = 4
-        // 2.4*100 < 4*115 => liquidatable ✓
+        // 2.4*100 < 4*115 => liquidatable âœ“
 
-        // SHORT liquidation: zeroForOne=false → sell currency1 (collateral) → receive currency0 (debt)
+        // SHORT liquidation: zeroForOne=false â†’ sell currency1 (collateral) â†’ receive currency0 (debt)
         // New directional mock: amount0=+5 ether (received), amount1=-5 ether (sold)
         // receivedAmount comes from amount0 (positive) = 5 ether
-        // Surplus after repaying the 4 ether borrow = 1 ether → 3% = 0.03 to the liquidator
+        // Surplus after repaying the 4 ether borrow = 1 ether â†’ 3% = 0.03 to the liquidator
         token0.mint(address(hook), 10 ether);
         token1.mint(address(hook), 10 ether);
         // Override with explicit directional delta: selling token1, receiving token0
@@ -131,7 +131,7 @@ contract EswapSolvencyTest is BaseV4Test {
         // skips the 4 ether solver repayment (solver == address(0)) and that
         // borrow stays in the hook; the payout pool is therefore 5 ether, not
         // the 1 ether surplus. The legs are still exactly:
-        //   trader 0.97 + keeper 0.005 + insurance 0.03 = 1.005.
+        //   trader 0.97 + keeper 0.005 + insurance 0.027 + protocol 0.003 = 1.005.
         assertEq(
             token0.balanceOf(address(this)) - traderBalBefore,
             0.97 ether,
@@ -142,7 +142,8 @@ contract EswapSolvencyTest is BaseV4Test {
             0.005 ether,
             "keeper earns the 50 bps liquidator incentive floor"
         );
-        assertEq(hook.insuranceFund(key.currency0), 0.03 ether, "3% liquidation reward lands in the insurance fund");
+        assertEq(hook.insuranceFund(key.currency0), 0.03 ether, "100% of 3% reward lands in the insurance fund");
+        assertEq(hook.protocolFees(key.currency0), 0, "no protocol cut of liquidation reward");
 
         // No phantom ERC-6909 claim or collateral aggregate should remain after liquidation
         assertEq(hook._claimBalances(address(this), claimId), 0, "claim balance not cleared on liquidation");
@@ -188,9 +189,9 @@ contract EswapSolvencyTest is BaseV4Test {
 
         token0.mint(address(hook), 100 ether);
         token1.mint(address(hook), 100 ether);
-        // SHORT liquidation: receives token0 = 0.47 ether < borrow 4 ether → shortfall 3.53
+        // SHORT liquidation: receives token0 = 0.47 ether < borrow 4 ether â†’ shortfall 3.53
         // (0.47 also clears the forced-unwind oracle floor of $0.4555).
-        // Insurance for currency0 = 0 → the whole 3.53 ether is recorded as bad
+        // Insurance for currency0 = 0 â†’ the whole 3.53 ether is recorded as bad
         // debt [FIX C-7] instead of reverting and stranding the position forever.
         manager.setNextSwapDelta(0.47 ether, -0.3 ether);
 

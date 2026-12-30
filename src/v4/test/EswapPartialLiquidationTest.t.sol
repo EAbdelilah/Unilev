@@ -223,11 +223,11 @@ contract EswapPartialLiquidationTest is BaseV4Test {
 
         V5LegacyCompat.routerPartialLiquidate(address(router), address(hook), key, address(this), 0, 5000);
 
-        // The slice's whole net proceeds (minus the 3% liquidation reward) repay
-        // debt: 12 - 0.36 = 11.64, leaving 20 - 11.64 = 8.36.
-        uint256 expectedDebtRepaid = 12 ether - (12 ether * 300) / 10_000;
+        // Debt-first: proceeds repay solver debt first; reward comes only from surplus.
+        // received=12, debt=20 => liqDebt=12, afterSolver=0, reward=0, remaining debt=8.
+        uint256 expectedDebtRepaid = 12 ether;
         assertEq(_collateral(), c0 / 2, "half the collateral was seized");
-        assertEq(_borrowed(), b0 - expectedDebtRepaid, "slice proceeds repaid as debt, not a proportional share");
+        assertEq(_borrowed(), b0 - expectedDebtRepaid, "debt-first: proceeds repay debt before reward");
         assertEq(_trader(), address(this), "position survives");
 
         // The survivor is now healthy: a second partial is rejected by the

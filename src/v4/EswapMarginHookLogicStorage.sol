@@ -201,6 +201,7 @@ abstract contract EswapMarginHookLogicStorage {
     uint256 public totalCollateralUSDRunning;
     // V5: positionId-keyed
     mapping(uint256 => uint256) public positionCollateralUSD;
+    mapping(uint256 => uint256) public positionBorrowedUSD;
     bool public requireTwapOracle;
     bool public emergencyPaused;
     uint256 public pauseExpiry;
@@ -227,7 +228,6 @@ abstract contract EswapMarginHookLogicStorage {
     uint256 public solverFeeShareBps; // default set in initialize/config; cap 10000
     mapping(address => mapping(uint256 => uint256)) internal solverFeeClaimable; // solver => currencyId => amount
     mapping(uint256 => uint256) public pendingSolverFee; // positionId => amount
-    mapping(uint256 => uint256) public pendingSolverFeeCurrencyId; // positionId => currencyId (0 = none)
     // [P2#8] Optional direct liquidator incentive: bps of the post-solver
     // liquidation surplus paid DIRECTLY to the liquidator (debt currency) before
     // the insurance credit/trader payout. 0 by default (insurance-only routing,
@@ -250,7 +250,6 @@ abstract contract EswapMarginHookLogicStorage {
     uint256 internal insuranceCoverageBps;
 
     // [LIVENESS] Bumped on every new position open. V5: keyed by positionId.
-    mapping(uint256 => uint256) internal positionEpochById;
 
     // ─── [AUDIT F-05/F-08] Appended state (every earlier slot unchanged) ──────
 
@@ -262,12 +261,9 @@ abstract contract EswapMarginHookLogicStorage {
     ///      (sequencer restart grace window, heartbeat gap, depeg band breach).
     ///      A revert in a *view* is harmless; a revert in `isLiquidatable` is what
     ///      disables every liquidation, which is the bug this closes.
-    mapping(address => uint256) internal cachedPriceUsd;
-
-    /// @dev [AUDIT F-05] Block timestamp of the last `cachedPriceUsd` write.
-    ///      Observability only: the circuit-breaker mode does not gate on age,
-    ///      because staleness alone must never re-disable liquidations.
-    mapping(address => uint256) internal cachedPriceAt;
+    ///      Packed as price (high 224 bits) | timestamp (low 32 bits): one slot
+    ///      so a cache refresh costs one SSTORE instead of two.
+    mapping(address => uint256) internal cachedOracleMark;
     uint256 internal constant MAX_CACHED_PRICE_AGE = 4 hours;
 
     /// @dev [AUDIT F-08] Payouts that could not be delivered (blacklisted token
@@ -291,7 +287,6 @@ abstract contract EswapMarginHookLogicStorage {
     ///      settlement from spending raw tokens that belong to credited payouts.
     mapping(Currency => uint256) internal payoutCreditsTotal;
     // V5: monotonic source so a reopened position never reuses an epoch.
-    uint256 internal positionEpochCounter;
     // V5: the ACTUAL pool key a position was opened with, so accounting-only
     // pools (no standard execution pool registered) can still be valued,
     // closed and liquidated by positionId.

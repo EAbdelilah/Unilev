@@ -100,6 +100,19 @@ contract SolverVaultHandler is Test {
         vault.realizeShortfall(id, loss);
     }
 
+    /// @dev Simulate realized financing profit arriving at the vault via a
+    ///      settlement, then attribute it mudarabah-style. Principal must already
+    ///      be fully attributed (the contract enforces this).
+    function attributeProfit(uint256 idSeed, uint256 profit) public {
+        uint256 id = _id(idSeed);
+        if (vault.positionPrincipal(id) != 0) return;
+        profit = bound(profit, 1e18, 10_000e18);
+        // Tokens must already sit in the vault when attributeProfit is called.
+        asset.mint(address(vault), profit);
+        vm.prank(reporter);
+        vault.attributeProfit(id, profit);
+    }
+
     function requestAndProcess(uint256 lpSeed, uint256 sharesSeed) public {
         address lp = lps[bound(lpSeed, 0, lps.length - 1)];
         uint256 bal = vault.balanceOf(lp);
@@ -133,7 +146,7 @@ contract EswapV5VaultInvariants is StdInvariant, Test {
         vault.setReporter(reporter, true);
         handler = new SolverVaultHandler(vault, asset, borrower, reporter);
         targetContract(address(handler));
-        bytes4[] memory selectors = new bytes4[](7);
+        bytes4[] memory selectors = new bytes4[](8);
         selectors[0] = SolverVaultHandler.deposit.selector;
         selectors[1] = SolverVaultHandler.withdraw.selector;
         selectors[2] = SolverVaultHandler.borrow.selector;
@@ -141,6 +154,7 @@ contract EswapV5VaultInvariants is StdInvariant, Test {
         selectors[4] = SolverVaultHandler.attribute.selector;
         selectors[5] = SolverVaultHandler.realizeShortfall.selector;
         selectors[6] = SolverVaultHandler.requestAndProcess.selector;
+        selectors[7] = SolverVaultHandler.attributeProfit.selector;
         targetSelector(FuzzSelector({addr: address(handler), selectors: selectors}));
     }
 
@@ -174,7 +188,9 @@ contract EswapV5VaultInvariants is StdInvariant, Test {
     function invariant_availableBorrowMatchesDefinition() public view {
         uint256 cash = asset.balanceOf(address(vault));
         uint256 reserve = (vault.totalAssets() * vault.liquidityReserveBps()) / vault.BPS();
-        assertEq(vault.availableToBorrow(), cash > reserve ? cash - reserve : 0, "availableToBorrow violates definition");
+        uint256 queued = vault.queuedAssets();
+        uint256 reserved = reserve + queued;
+        assertEq(vault.availableToBorrow(), cash > reserved ? cash - reserved : 0, "availableToBorrow violates definition");
     }
 }
 

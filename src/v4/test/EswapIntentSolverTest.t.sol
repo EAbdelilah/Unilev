@@ -146,7 +146,7 @@ contract EswapIntentSolverTest is BaseV4Test {
         assertEq(posTrader, trader, "position credited to the signing trader");
         assertEq(posLeverage, 5);
         assertEq(borrowed, 40 ether);
-        assertEq(collateral, (48 ether * 9990) / 10000); // 0.1% protocol fee
+        assertEq(collateral, (48 ether * 9975) / 10000); // 25 bps tiered fee at 5x
         assertEq(liquidity, 0, "V5: no rehypothecation band deployed");
         assertEq(V5LegacyCompat.positionSolver(address(hook), key.toId(), trader), solver, "signed solver recorded");
     }
@@ -383,7 +383,7 @@ contract EswapIntentSolverTest is BaseV4Test {
         assertEq(posTrader, trader, "position credited to the CoW order owner");
         assertEq(posLeverage, 5);
         assertEq(borrowed, 40 ether, "full notional borrowed from the bond");
-        assertEq(collateral, (48 ether * 9990) / 10000);
+        assertEq(collateral, (48 ether * 9975) / 10000);
         assertEq(liquidity, 0, "V5: no rehypothecation band deployed");
 
         // The solver is recorded as the position's solver, which is what routes

@@ -38,5 +38,22 @@
     "@types/node": "^22.15.30",
     "typescript": "^5.9.2",
     "vitest": "^3.2.4"
-  }
+  },
+  "mcpName": "io.github.EAbdelilah/eswap-mcp-server",
+  "homepage": "https://github.com/EAbdelilah/eswap-public-integrations/tree/main/agent-integrations/mcp-server",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/EAbdelilah/eswap-public-integrations.git",
+    "directory": "agent-integrations/mcp-server"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "eswap",
+    "defi",
+    "margin",
+    "leverage",
+    "uniswap-v4",
+    "base"
+  ]
 }

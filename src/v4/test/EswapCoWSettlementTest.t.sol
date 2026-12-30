@@ -614,4 +614,81 @@ contract EswapCoWSettlementTest is BaseV4Test {
         vm.expectRevert(EswapCoWSettlement.InvalidAmount.selector);
         settlement.fillOrder(order, CowSigning.Scheme.Eip712, sig, _params(5));
     }
+
+    // --- Revenue lever: settlement-rail service fee ---
+
+    function test_RailFee_Setters_OnlyOwner_Caps_And_Recipient() public {
+        assertEq(settlement.protocolFeeBps(), 0, "fee defaults off");
+        assertEq(settlement.feeRecipient(), address(this), "fee recipient defaults to deployer");
+
+        vm.prank(makeAddr("stranger"));
+        vm.expectRevert();
+        settlement.setProtocolFeeBps(1);
+
+        vm.expectRevert(EswapCoWSettlement.FeeTooHigh.selector);
+        settlement.setProtocolFeeBps(101);
+
+        vm.expectEmit(false, false, false, true, address(settlement));
+        emit EswapCoWSettlement.ProtocolFeeBpsSet(50);
+        settlement.setProtocolFeeBps(50);
+        assertEq(settlement.protocolFeeBps(), 50);
+        settlement.setProtocolFeeBps(100);
+
+        vm.expectRevert(EswapCoWSettlement.ZeroAddress.selector);
+        settlement.setFeeRecipient(address(0));
+
+        address newRecipient = makeAddr("cowFeeRecipient");
+        vm.expectEmit(true, false, false, true, address(settlement));
+        emit EswapCoWSettlement.FeeRecipientSet(newRecipient);
+        settlement.setFeeRecipient(newRecipient);
+        assertEq(settlement.feeRecipient(), newRecipient);
+    }
+
+    function test_RailFee_ChargedToSolverInSellToken() public {
+        address feeRecipient = makeAddr("cowFeeRecipient");
+        settlement.setProtocolFeeBps(50); // 0.5% of margin
+        settlement.setFeeRecipient(feeRecipient);
+
+        uint256 margin = 2 ether;
+        uint8 leverage = 5;
+        uint256 expectedFee = (margin * 50) / 10_000;
+        CowOrder.Data memory order = _order(margin, uint32(block.timestamp + 1000), 1 ether);
+        bytes memory sig = _signEip712(order, traderPrivateKey);
+        bytes32 uid = keccak256(settlement.uidOf(order, trader));
+
+        uint256 solverBefore = token0.balanceOf(solver);
+        uint256 feeBefore = token0.balanceOf(feeRecipient);
+
+        vm.expectEmit(true, true, true, true, address(settlement));
+        emit EswapCoWSettlement.RailFeeCharged(uid, solver, address(token0), expectedFee);
+
+        vm.prank(solver);
+        settlement.fillOrder(order, CowSigning.Scheme.Eip712, sig, _params(leverage));
+
+        assertEq(token0.balanceOf(feeRecipient) - feeBefore, expectedFee, "rail fee forwarded in sell token");
+        assertEq(
+            solverBefore - token0.balanceOf(solver),
+            margin * uint256(leverage) + expectedFee,
+            "solver pays margin + borrow + rail fee"
+        );
+        (, uint256 collateral,,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
+        assertGt(collateral, 0, "position still opened");
+    }
+
+    function test_RailFee_DefaultZero_ChargesNothing() public {
+        uint256 margin = 2 ether;
+        uint8 leverage = 5;
+        CowOrder.Data memory order = _order(margin, uint32(block.timestamp + 1000), 1 ether);
+        bytes memory sig = _signEip712(order, traderPrivateKey);
+        uint256 solverBefore = token0.balanceOf(solver);
+
+        vm.prank(solver);
+        settlement.fillOrder(order, CowSigning.Scheme.Eip712, sig, _params(leverage));
+
+        assertEq(
+            solverBefore - token0.balanceOf(solver),
+            margin * uint256(leverage),
+            "no rail fee with default 0 bps"
+        );
+    }
 }

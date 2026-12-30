@@ -51,15 +51,15 @@ contract EswapReentrancyTest is BaseV4Test {
         );
 
         // Simulate Router minting ERC-6909 collateral claims (2× for _settleTransientDebt + _settle).
-        // positionCollateral = 290 - 1.45 (50 bps) = 288.55
-        manager.mint(address(hook), uint256(uint160(address(token1))), 578 ether);
+        // positionCollateral = 290 * (1 - 15 bps tiered fee at 3x) = 289.565
+        manager.mint(address(hook), uint256(uint160(address(token1))), 580 ether);
 
         // Fund the hook with the debt currency so the close can transfer the surplus to the
         // trader (the mock's take() is a no-op, so the recovered tokens never reach the hook).
         // The position opened with zeroForOne=true is a SHORT, so the debt currency is currency0.
         token0.mint(address(hook), 300 ether);
-        // Collateral-currency (token1) leg of the unwind swap: 290 * 9990 / 10000.
-        token1.mint(address(hook), 289.71 ether);
+        // Collateral-currency (token1) leg of the unwind swap: 290 * 9985 / 10000.
+        token1.mint(address(hook), 289.565 ether);
     }
 
     function test_NonReentrant_ClosePosition() public {

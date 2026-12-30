@@ -175,7 +175,7 @@ contract EswapERC7683Test is BaseV4Test {
         assertEq(posTrader, trader);
         assertEq(posLeverage, 5);
         assertEq(borrowed, 40 ether);
-        assertEq(collateral, (48 ether * 9990) / 10000); // 0.1% fee deducted
+        assertEq(collateral, (48 ether * 9975) / 10000); // 25 bps tiered fee at 5x
         // V5: rehypothecation removed - no LP band is deployed.
         assertEq(liquidity, 0, "V5: no rehypothecation band");
     }

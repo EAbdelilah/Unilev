@@ -205,7 +205,8 @@ contract EswapCapStressTest is BaseV4Test {
 
                 _open(t, m, L);
 
-                expTvl += (m * L * 9990) / 10000;
+                uint256 openFeeBps = (10 * (L > 2 ? L : 2)) / 2; // tiered: 2x=10, 3x=15, 5x=25
+                expTvl += (m * L * (10000 - openFeeBps)) / 10000;
                 expOi += m * (L - 1);
 
                 (bool capsActive, uint256 tvl, uint256 oi,, uint256 remaining) = _capacity();

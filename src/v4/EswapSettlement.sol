@@ -70,6 +70,18 @@ contract EswapSettlement is Ownable, ReentrancyGuard {
     error NotFiller();
     error NothingToClaim();
     error PositionStillOpen();
+    error FeeTooHigh();
+    error FeeTransferFailed();
+
+    /// @notice Settlement-rail service fee (bps of margin) charged to the filler
+    ///         in the input/margin token. Default 0; owner-capped at 100 bps.
+    uint256 public protocolFeeBps;
+    /// @notice Recipient of settlement-rail fees.
+    address public feeRecipient;
+
+    event ProtocolFeeBpsSet(uint256 bps);
+    event FeeRecipientSet(address indexed recipient);
+    event RailFeeCharged(bytes32 indexed orderId, address indexed filler, address indexed token, uint256 amount);
     // [AUDIT S12-02] A claim cannot be priced until a full sweep has proven the
     // closed-order denominator covers every receipt currently held.
     error SyncRequired();
@@ -101,6 +113,8 @@ contract EswapSettlement is Ownable, ReentrancyGuard {
     // [LIVENESS] The hook's position epoch for (pool, recipient) right after this
     // order opened. A later epoch means the order's position has since closed.
     mapping(bytes32 => uint256) public orderEpoch;
+    // Exact positionId created for this order (immune to same-pool reopen overwrite).
+    mapping(bytes32 => uint256) public orderPositionId;
 
     // [AUDIT F-04] Aggregate LIFETIME principal owed per repayment token.
     // `_settle` pays the settlement as a single `positionSolver`, so every
@@ -154,6 +168,19 @@ contract EswapSettlement is Ownable, ReentrancyGuard {
 
     constructor(EswapRouter _router) Ownable(msg.sender) {
         router = _router;
+        feeRecipient = msg.sender;
+    }
+
+    function setProtocolFeeBps(uint256 bps) external onlyOwner {
+        if (bps > 100) revert FeeTooHigh();
+        protocolFeeBps = bps;
+        emit ProtocolFeeBpsSet(bps);
+    }
+
+    function setFeeRecipient(address recipient) external onlyOwner {
+        if (recipient == address(0)) revert ZeroAddress();
+        feeRecipient = recipient;
+        emit FeeRecipientSet(recipient);
     }
 
 // ?"??"??"? Admin ?"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"??"?
@@ -218,8 +245,9 @@ contract EswapSettlement is Ownable, ReentrancyGuard {
         // funds it via msg.value exactly equal to the notional; ERC-20 legs
         // keep the transferFrom pull.
         bool native = NativeTokens.isNative(inputCurrency);
+        uint256 railFee = (marginAmount * protocolFeeBps) / 10_000;
         if (native) {
-            if (msg.value != notional) revert InvalidNotional();
+            if (msg.value != notional + railFee) revert InvalidNotional();
         } else {
             IERC20(inputToken).safeTransferFrom(msg.sender, address(this), notional);
             IERC20(inputToken).forceApprove(address(router), notional);
@@ -260,6 +288,20 @@ contract EswapSettlement is Ownable, ReentrancyGuard {
         // standing allowance to the router survives the fill.
         if (!native) IERC20(inputToken).forceApprove(address(router), 0);
 
+        // Settlement-rail fee: charged to the filler in the input/margin token.
+        // ERC-20: pulled straight to the fee recipient. Native: the fee is
+        // included in msg.value above and forwarded after the router consumed
+        // exactly `notional`.
+        if (railFee > 0) {
+            if (native) {
+                (bool feeOk,) = feeRecipient.call{value: railFee}("");
+                if (!feeOk) revert FeeTransferFailed();
+            } else {
+                IERC20(inputToken).safeTransferFrom(msg.sender, feeRecipient, railFee);
+            }
+            emit RailFeeCharged(orderId, msg.sender, inputToken, railFee);
+        }
+
         filledRecipient[orderId] = recipient;
         orderFiller[orderId] = msg.sender;
         fillerToken[orderId] = inputToken;
@@ -267,7 +309,9 @@ contract EswapSettlement is Ownable, ReentrancyGuard {
         orderHook[orderId] = address(key.hooks);
         orderPoolId[orderId] = PoolId.unwrap(key.toId());
         orderRecipient[orderId] = recipient;
-        orderEpoch[orderId] = IEswapPositionState(address(key.hooks)).positionEpoch(PoolId.unwrap(key.toId()), recipient);
+        uint256 pid = IEswapPositionState(address(key.hooks)).latestPositionId(key.toId(), recipient);
+        orderPositionId[orderId] = pid;
+        orderEpoch[orderId] = pid;
         // [AUDIT F-04] Track the aggregate claimable principal for this token so
         // claims can be proportionally capped against what has actually arrived.
         totalPrincipalOwed[inputToken] += borrowAmount;
@@ -460,19 +504,25 @@ contract EswapSettlement is Ownable, ReentrancyGuard {
     function _positionStillOpen(bytes32 orderId) internal view returns (bool) {
         address hook = orderHook[orderId];
         if (hook == address(0) || hook.code.length == 0) return true;
+        uint256 positionId = orderPositionId[orderId];
+        if (positionId != 0) {
+            // Exact-position check: immune to later opens on same (pool,trader).
+            try IEswapPositionState(hook).positionSolver(positionId) returns (address solver) {
+                return solver != address(0);
+            } catch {
+                return true;
+            }
+        }
+        // Legacy fallback for orders filled before positionId tracking.
         bytes32 poolId = orderPoolId[orderId];
         address trader = orderRecipient[orderId];
-        // A later open for the same (pool, trader) can only happen after this
-        // order's position closed, so an advanced epoch proves it is no longer open.
-        // This is what lets an earlier order claim even when the trader has since
-        // reopened the same pool.
         try IEswapPositionState(hook).positionEpoch(poolId, trader) returns (uint256 epoch) {
             if (epoch != orderEpoch[orderId]) return false;
         } catch {
             return true;
         }
-        try IEswapPositionState(hook).latestPositionId(PoolId.wrap(poolId), trader) returns (uint256 positionId) {
-            try IEswapPositionState(hook).positionSolver(positionId) returns (address solver) {
+        try IEswapPositionState(hook).latestPositionId(PoolId.wrap(poolId), trader) returns (uint256 positionId2) {
+            try IEswapPositionState(hook).positionSolver(positionId2) returns (address solver) {
                 return solver != address(0);
             } catch {
                 return true;
@@ -517,6 +567,13 @@ contract EswapSettlement is Ownable, ReentrancyGuard {
         uint256 surplus = bal > owed ? bal - owed : 0;
         if (amount > surplus) revert RescueExceedsSurplus(amount, surplus);
         IERC20(token).safeTransfer(to, amount);
+    }
+
+    /// @notice Claim solver-fee shares (open/close fee splits) accrued to this settlement contract.
+    function claimSolverFee(address hook, address currency, uint256 amount, address to) external onlyOwner {
+        if (to == address(0)) revert ZeroAddress();
+        (bool ok, bytes memory ret) = hook.call(abi.encodeWithSignature("claimSolverFee(address,uint256,address)", currency, amount, to));
+        if (!ok) { assembly ("memory-safe") { revert(add(ret, 32), mload(ret)) } }
     }
 }
 

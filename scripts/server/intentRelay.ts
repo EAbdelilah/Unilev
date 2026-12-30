@@ -12,6 +12,7 @@
  *   GET  /intents?status=open      open, unexpired, unfilled intents (solver feed).
  *   GET  /intents/:id              one intent. :id is the order UID hash.
  *   POST /intents/:id/filled       {txHash?}. Accepted only if filledOrders(id) is true on chain.
+ *   GET  /intents/netted           opposing-leg batches (off-chain netting, hook untouched)
  *   GET  /health
  *
  * Trust model
@@ -24,7 +25,8 @@
  * Run
  *   npx tsx scripts/server/intentRelay.ts          (PORT, default 8787)
  * Env
- *   PORT, BASE_RPC_URL, RELAY_MAX_INTENTS (default 2000), RELAY_MAX_BODY (default 32768)
+ *   PORT, BASE_RPC_URL, RELAY_MAX_INTENTS (default 2000), RELAY_MAX_BODY (default 32768),
+ *   RELAY_NETTING_FEE_BPS (default 0, max 100), RELAY_NETTING_REBATE_BPS (default 0, <= fee)
  */
 import http from "node:http";
 import { pathToFileURL } from "node:url";
@@ -32,6 +34,7 @@ import { resolve } from "node:path";
 import { ethers } from "ethers";
 import { getProvider } from "../lib/eswapBase.js";
 import { COW_SETTLEMENT, RawOrder, SCHEMES, Scheme, SETTLEMENT_ABI, checkIntent } from "../lib/intents.js";
+import { netIntents, type RelayIntent } from "../lib/netting.js";
 
 type Status = "open" | "filled" | "expired";
 interface Stored {
@@ -185,6 +188,69 @@ export function createRelay(opts: { provider?: ethers.Provider; maxIntents?: num
                 .slice(0, 500)
                 .map(publicView);
             return send(res, 200, list);
+        }
+
+        // Off-chain netting view: groups opposing open intents so a solver's
+        // inventory requirement is the residual skew, not the gross flow. The
+        // hook is untouched and every leg still settles individually on chain.
+        if (req.method === "GET" && parts.length === 2 && parts[1] === "netted") {
+            const now = nowSec();
+            const open: RelayIntent[] = [...store.values()]
+                .filter((r) => r.status === "open" && r.expiresAt > now)
+                .map((r) => ({
+                    id: r.id,
+                    owner: r.owner,
+                    sellToken: r.order.sellToken,
+                    buyToken: r.order.buyToken,
+                    sellAmount: BigInt(r.order.sellAmount),
+                    leverage: r.leverage,
+                    expiresAt: r.expiresAt,
+                }));
+            const windowMs = Number(process.env.RELAY_NETTING_WINDOW_MS ?? 1500);
+            const netted = netIntents(open, {
+                chainId: Number(process.env.RELAY_CHAIN_ID ?? 8453),
+                relayAddress: process.env.RELAY_SIGNING_ADDRESS ?? "0x0000000000000000000000000000000000000000",
+                nowSec: now,
+                windowMs,
+                maxResidualBps: Number(process.env.RELAY_MAX_RESIDUAL_BPS ?? 2000),
+                nettingFeeBps: Number(process.env.RELAY_NETTING_FEE_BPS ?? 0),
+                nettingRebateBps: Number(process.env.RELAY_NETTING_REBATE_BPS ?? 0),
+            });
+            const feeBps = netted.fees.feeBps;
+            const rebateBps = netted.fees.rebateBps;
+            return send(res, 200, {
+                windowMs,
+                batches: netted.batches.map((b) => ({
+                    pair: b.pair,
+                    legA: b.legA.id,
+                    legB: b.legB.id,
+                    matchedAmount: b.matchedAmount.toString(),
+                    feeAmount: b.feeAmount.toString(),
+                    rebateAmount: b.rebateAmount.toString(),
+                    windowStart: b.windowStart,
+                    digest: b.digest,
+                })),
+                residuals: netted.residuals.map((r) => ({
+                    pair: r.pair,
+                    side: r.side,
+                    amount: r.amount.toString(),
+                    exceedsCap: r.exceedsCap,
+                    fallback: r.fallback,
+                })),
+                unmatched: netted.unmatched.map((i) => i.id),
+                fees: {
+                    feeBps,
+                    rebateBps,
+                    matchedVolume: netted.fees.matchedVolume.toString(),
+                    grossFees: netted.fees.grossFees.toString(),
+                    rebates: netted.fees.rebates.toString(),
+                    netRevenue: netted.fees.netRevenue.toString(),
+                },
+                rebates: netted.rebates.map((r) => ({
+                    owner: r.owner,
+                    amount: r.amount.toString(),
+                })),
+            });
         }
 
         if (req.method === "GET" && parts.length === 2) {

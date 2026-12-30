@@ -153,7 +153,9 @@ contract EswapForkVerificationTest is Test {
 
     function setUp() public {
         string memory rpc = vm.envOr("BASE_RPC_URL", string("https://mainnet.base.org"));
-        vm.createSelectFork(rpc);
+        try vm.createSelectFork(rpc) returns (uint256) {} catch {
+            vm.skip(true);
+        }
         if (block.chainid != 8453) vm.skip(true);
         solver = vm.addr(solverPk);
 

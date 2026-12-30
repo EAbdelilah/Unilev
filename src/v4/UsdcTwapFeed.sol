@@ -206,8 +206,8 @@ contract UsdcTwapFeed is IAggregatorV3 {
         // Zero price or zero age source => no usable TWAP.
         if (usdcPerWeth18 == 0 || lastObsTs == 0) return (0, 0);
 
-        uint256 ethUsd18 = _ethUsd18();
-        if (ethUsd18 == 0) return (0, 0);
+        (uint256 ethUsd18, uint256 ethUpdatedAt) = _ethUsd18();
+        if (ethUsd18 == 0 || ethUpdatedAt == 0) return (0, 0);
 
         // 1 WETH = usdcPerWeth18 USDC and 1 WETH = ethUsd18 USD, therefore
         //     USD per USDC = ethUsd18 / usdcPerWeth18.
@@ -222,20 +222,22 @@ contract UsdcTwapFeed is IAggregatorV3 {
         // Defence 2: independent anchor cross-check.
         if (!_agreesWithAnchor(price18)) return (0, 0);
 
-        return (price18, lastObsTs);
+        // Report the oldest component timestamp so staleness cannot be masked.
+        observedAt = lastObsTs < ethUpdatedAt ? lastObsTs : ethUpdatedAt;
+        return (price18, observedAt);
     }
 
     /// @dev Chainlink ETH/USD leg, normalised to 18 decimals; 0 if stale,
     ///      incomplete, non-positive or future-dated.
-    function _ethUsd18() internal view returns (uint256) {
+    function _ethUsd18() internal view returns (uint256, uint256) {
         (uint80 roundId, int256 ethUsd,, uint256 updatedAt, uint80 answeredIn) =
             IAggregatorV3(ethUsdFeed).latestRoundData();
-        if (ethUsd <= 0) return 0;
-        if (answeredIn < roundId) return 0;
+        if (ethUsd <= 0) return (0, 0);
+        if (answeredIn < roundId) return (0, 0);
         // A future `updatedAt` must not underflow into "fresh".
-        if (updatedAt == 0 || updatedAt > block.timestamp) return 0;
-        if (block.timestamp - updatedAt > maxEthFeedAge) return 0;
-        return _to18(ethUsdFeed, uint256(ethUsd));
+        if (updatedAt == 0 || updatedAt > block.timestamp) return (0, 0);
+        if (block.timestamp - updatedAt > maxEthFeedAge) return (0, 0);
+        return (_to18(ethUsdFeed, uint256(ethUsd)), updatedAt);
     }
 
     /// @dev [AUDIT S12-04] Reject the derived price when the real USDC/USD feed

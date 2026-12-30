@@ -122,9 +122,9 @@ contract EswapSolverYieldTest is Test {
     }
 
     function test_Rebalance_RoutesYieldSurplusToSolver() public {
-        _open(trader, 100 ether, 3); // bought 300 TK1 -> collateral 298.5 TK1
+        _open(trader, 100 ether, 3); // 3x tiered open fee = 15bps
         (, uint256 collateralRecorded, uint256 borrowed,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), trader);
-        assertEq(collateralRecorded, 299.7 ether, "10bps fee shaves collateral");
+        assertEq(collateralRecorded, 299.55 ether, "15bps tiered fee shaves collateral");
         assertGt(borrowed, 0);
 
         V5LegacyCompat.registerSolverDebt(address(hook), key.toId(), trader, solver, borrowed);

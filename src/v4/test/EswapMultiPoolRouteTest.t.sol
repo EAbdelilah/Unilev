@@ -163,7 +163,7 @@ minAmountOut: 0
         assertEq(posTrader, trader);
         assertEq(posLeverage, leverage);
         assertEq(borrowed, margin * (leverage - 1));
-        assertEq(collateral, (28 ether * 9990) / 10000);
+        assertEq(collateral, (28 ether * 9985) / 10000); // 15 bps tiered fee at 3x
         assertEq(liquidity, 0, "V5: no rehypothecation band deployed");
 
         // [FIX V2] Single-pool execution: exactly ONE swap on the hook pool,
@@ -220,7 +220,7 @@ minAmountOut: 0
         assertEq(posTrader, trader);
         assertTrue(isLong, "base currency unset -> currency0 buy must be a LONG");
         assertEq(borrowed, margin * (leverage - 1));
-        assertEq(collateral, (28 ether * 9990) / 10000);
+        assertEq(collateral, (28 ether * 9985) / 10000); // 15 bps tiered fee at 3x
         // V5: rehypothecation removed - no LP band is deployed.
         assertEq(liquidity, 0);
 
@@ -318,7 +318,7 @@ minAmountOut: 0
         assertEq(posTrader, trader);
         assertEq(posLeverage, leverage);
         assertEq(borrowed, margin * (leverage - 1));
-        assertEq(collateral, (48 ether * 9990) / 10000);
+        assertEq(collateral, (48 ether * 9975) / 10000); // 25 bps tiered fee at 5x
         assertEq(liquidity, 0, "V5: no rehypothecation band deployed");
 
         // Verify Solver Debt registration

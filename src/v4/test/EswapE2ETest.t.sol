@@ -42,8 +42,8 @@ contract EswapE2ETest is BaseV4Test {
         // 5. Verify Position
         (address trader, uint256 collateral,,,,,,, uint128 liq) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertEq(trader, address(this));
-        // positionCollateral = 480 ether * 9990/10000 (0.1% fee deducted)
-        assertEq(collateral, (480 ether * 9990) / 10000);
+        // positionCollateral = 480 ether * 9975/10000 (25 bps tiered fee at 5x)
+        assertEq(collateral, (480 ether * 9975) / 10000);
         // V5: rehypothecation removed - no LP band is deployed.
         assertEq(liq, 0);
     }

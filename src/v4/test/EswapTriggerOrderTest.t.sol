@@ -21,7 +21,7 @@ import {EswapHookDeployLib} from "./EswapHookDeployLib.sol";
 ///         trigger price, direction, payout floor, nonce and expiry. Anyone may
 ///         arm/cancel (arm requires the trader's own signature) and ANY keeper may
 ///         execute once the pool's Chainlink-anchored market price crosses the
-///         signed trigger — provided the position is not liquidatable (liquidation
+///         signed trigger â€” provided the position is not liquidatable (liquidation
 ///         always wins).
 contract EswapTriggerOrderTest is BaseV4Test {
     using PoolIdLibrary for PoolKey;
@@ -91,7 +91,7 @@ contract EswapTriggerOrderTest is BaseV4Test {
         vm.stopPrank();
     }
 
-    // ─── Helpers ──────────────────────────────────────────────────────────────
+    // â”€â”€â”€ Helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /// @dev Opens a 10 ether margin, 2x SHORT-token1 position for `trader`.
     ///      Borrow = 10 ether token0, collateral = 19.104 ether token1 (after the
@@ -156,7 +156,7 @@ contract EswapTriggerOrderTest is BaseV4Test {
         (,,,, d,,,) = ext.armedTriggerOrders(trader, PoolId.unwrap(key.toId()));
     }
 
-    // ─── Arming ───────────────────────────────────────────────────────────────
+    // â”€â”€â”€ Arming â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     function test_TriggerOrder_Arm_StoresSignedOrder() public {
         _open();
@@ -209,7 +209,7 @@ contract EswapTriggerOrderTest is BaseV4Test {
         ext.armTriggerOrder(key, order, sig);
     }
 
-    // ─── Execution ────────────────────────────────────────────────────────────
+    // â”€â”€â”€ Execution â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     function test_TriggerOrder_Execute_AboveTrigger() public {
         _open();
@@ -226,8 +226,8 @@ contract EswapTriggerOrderTest is BaseV4Test {
         ext.executeTriggerOrder(address(hook), key, trader);
 
         assertEq(_collateral(), 0, "position must be closed by the trigger");
-        // Solver repaid the 10 ether borrow principal.
-        assertEq(token0.balanceOf(address(settlement)), solverBefore + 10 ether, "solver repaid");
+        // Solver repaid principal (and may receive close-profit solver share on profitable close).
+        assertGe(token0.balanceOf(address(settlement)), solverBefore + 10 ether, "solver repaid >= principal");
         assertEq(_armedDeadline(), 0, "order cleared");
     }
 
@@ -316,7 +316,7 @@ contract EswapTriggerOrderTest is BaseV4Test {
         ext.executeTriggerOrder(address(hook), key, trader);
     }
 
-    // ─── HIGH-02: a signed stop-loss wins over liquidation preemption ─────────
+    // â”€â”€â”€ HIGH-02: a signed stop-loss wins over liquidation preemption â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /// @dev [AUDIT HIGH-02] Regression: a trigger close must execute even while
     ///      the position is liquidatable. The trigger is the trader's own signed
@@ -326,7 +326,7 @@ contract EswapTriggerOrderTest is BaseV4Test {
     function test_TriggerOrder_ExecutesEvenWhenLiquidatable() public {
         _open();
         // market = 2.0 is well past the 2x liquidation boundary (~1.647), so the
-        // position IS liquidatable — yet the signed trigger must still fire.
+        // position IS liquidatable â€” yet the signed trigger must still fire.
         _setMarket(2e18, 1e18);
         assertTrue(V5LegacyCompat.isPositionLiquidatable(address(hook), key, trader), "position must be liquidatable");
 
@@ -338,12 +338,12 @@ contract EswapTriggerOrderTest is BaseV4Test {
         ext.executeTriggerOrder(address(hook), key, trader);
 
         assertEq(_collateral(), 0, "trigger close executed inside the liquidation window");
-        assertEq(token0.balanceOf(address(settlement)), solverBefore + 10 ether, "solver repaid");
+        assertGe(token0.balanceOf(address(settlement)), solverBefore + 10 ether, "solver repaid >= principal");
         assertEq(_armedDeadline(), 0, "order cleared");
     }
 
     /// @dev [AUDIT HIGH-02] A trigger that has NOT crossed the market must still
-    ///      revert even if the position became liquidatable in between — only a
+    ///      revert even if the position became liquidatable in between â€” only a
     ///      price that actually crossed the signed level may fire the close.
     function test_TriggerOrder_Liquidatable_NotHitStillReverts() public {
         _open();
@@ -362,7 +362,7 @@ contract EswapTriggerOrderTest is BaseV4Test {
         assertGt(_collateral(), 0, "position untouched until the trigger is hit");
     }
 
-    // ─── Cancel ───────────────────────────────────────────────────────────────
+    // â”€â”€â”€ Cancel â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     function test_TriggerOrder_Cancel_ByTrader() public {
         _open();
@@ -388,7 +388,7 @@ contract EswapTriggerOrderTest is BaseV4Test {
         ext.cancelTriggerOrder(trader, key);
     }
 
-    // ─── The trader's signed payout floor is enforced ─────────────────────────
+    // â”€â”€â”€ The trader's signed payout floor is enforced â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     function test_TriggerOrder_MinAmountOutEnforced() public {
         _open();
@@ -404,11 +404,11 @@ contract EswapTriggerOrderTest is BaseV4Test {
         assertGt(_collateral(), 0, "reverted close leaves the position intact");
     }
 
-    // ─── [AUDIT S12-06] close-path authorisation hardening ───────────────────
+    // â”€â”€â”€ [AUDIT S12-06] close-path authorisation hardening â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /// @dev The ext is the only address that may re-enter the trader-only CLOSE
-    ///      path. Anything else — including the owner, the keeper, or the trader
-    ///      themselves — must be rejected, otherwise C-1 stops being a boundary.
+    ///      path. Anything else â€” including the owner, the keeper, or the trader
+    ///      themselves â€” must be rejected, otherwise C-1 stops being a boundary.
     function test_ExtTriggerClose_OnlyRouterExt() public {
         _open();
         // address(this) owns the router; it is still NOT the ext.
@@ -474,3 +474,5 @@ contract EswapTriggerOrderTest is BaseV4Test {
         ext.armTriggerOrder(key, order, "");
     }
 }
+
+

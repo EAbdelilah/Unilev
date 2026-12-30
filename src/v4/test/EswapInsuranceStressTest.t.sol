@@ -23,7 +23,7 @@ import {console2} from "forge-std/console2.sol";
 ///           fundDelta = -shortfall (liquidations no longer ACCRUE a carve-out:
 ///           the 3% liquidation reward is credited to the insurance fund [H-05b]).
 ///         LIVENESS: if fund < shortfall the whole liquidation reverts and the
-///         bag stays stuck (InsufficientInsuranceFundForShortfall) — so the
+///         bag stays stuck (InsufficientInsuranceFundForShortfall) ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â so the
 ///         sizing question is a liveness floor, not just solvency.
 ///         ACCRUAL: the fund grows ONLY via explicit governance seeding
 ///         (seedInsuranceFund); benign liquidations add nothing to it.
@@ -69,7 +69,7 @@ contract EswapInsuranceStressTest is BaseV4Test {
         );
         // Simulate Router minting ERC-6909 collateral claims to the hook.
         // For SHORT (zeroForOne=true): boughtAmount = delta.amount1() = bought.
-        // Need 2× positionCollateral for _settleTransientDebt + _settle burns.
+        // Need 2ÃƒÆ’Ã¢â‚¬â€ positionCollateral for _settleTransientDebt + _settle burns.
         manager.mint(address(hook), uint256(uint160(address(token1))), bought * 2);
         (, collateral, borrow,,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), t);
     }
@@ -101,8 +101,8 @@ contract EswapInsuranceStressTest is BaseV4Test {
         V5LegacyCompat.executeLiquidation(address(hook), key, t, 0, address(this));
         delta = int256(_fund()) - int256(before);
 
-        // [H-05b] Benign liquidations accrue 3% of the post-solver surplus to
-        // the insurance fund; deep crashes (shortfall) draw from it.
+        // Benign liquidations accrue 3% (300 bps) of post-solver surplus to insurance.
+        // Deep crashes (shortfall) draw from the insurance fund.
         int256 expSurplus = int256(R) - int256(b);
         int256 expected = expSurplus > 0 ? (expSurplus * 300) / 10000 : expSurplus;
         assertApproxEqAbs(delta, expected, 2, "fund flow mismatch");
@@ -146,13 +146,13 @@ contract EswapInsuranceStressTest is BaseV4Test {
         uint256 traderBefore = token0.balanceOf(t);
         _crashCase(t, 100 ether, 5, 10);
 
-        // 300 bps of the post-solver surplus lands in the insurance fund.
+        // 300 bps of the post-solver surplus accrues 100% to insurance.
         uint256 bought = (100 ether * 5 * 96) / 100;
-        uint256 c = (bought * 9990) / 10000;
+        uint256 c = (bought * 9975) / 10000; // 25 bps tiered fee at 5x
         uint256 R = (c * 90) / 100;
         uint256 b = 4 * 100 ether;
         uint256 expectedAccrual = ((R - b) * 300) / 10000;
-        assertEq(_fund() - before, expectedAccrual, "insurance accrues 3% of surplus");
+        assertEq(_fund() - before, expectedAccrual, "insurance accrues 100% of the 300 bps reward");
 
         // The trader keeps the remaining 97% of the surplus.
         uint256 traderGot = token0.balanceOf(t) - traderBefore;
@@ -161,7 +161,7 @@ contract EswapInsuranceStressTest is BaseV4Test {
     }
 
     // ------------------------------------------------------------------
-    // Scenario B: cascaded crash — N correlated 5x positions hit by a
+    // Scenario B: cascaded crash ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â N correlated 5x positions hit by a
     // simultaneous 50% gap. Proves: exact-minimum seed keeps EVERY
     // liquidation live (draining to dust), while one wei less strands the
     // final bag behind InsufficientInsuranceFundForShortfall.
@@ -201,7 +201,7 @@ contract EswapInsuranceStressTest is BaseV4Test {
 
         // --- Run 2: one wei less -> the LAST liquidation SUCCEEDS by drawing the
         //     remaining fund and booking the uncovered wei as protocol bad debt
-        //     [FIX C-7] — previously it reverted and stranded the bag forever. ---
+        //     [FIX C-7] ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â previously it reverted and stranded the bag forever. ---
         (address[CASCADE_N] memory tradersB, uint256 seedNeededB) = _cascade(100 ether, 5);
         assertEq(seedNeededB, seedNeeded, "identical economics");
 
@@ -252,9 +252,10 @@ contract EswapInsuranceStressTest is BaseV4Test {
         V5LegacyCompat.executeLiquidation(address(hook), key, t, 0, address(this));
         uint256 accrued = _fund() - before;
 
-        // [H-05b] benign liquidation ACCRUES: surplus * 300 bps.
+        // Benign liquidation accrues 100% of the 300 bps reward to insurance.
         uint256 surplus = R - b;
-        assertEq(accrued, (surplus * 300) / 10000, "benign liquidation accrues 300 bps to insurance");
+        uint256 expectedInsurance = (surplus * 300) / 10000;
+        assertEq(accrued, expectedInsurance, "insurance accrues 100% of the 300 bps reward");
 
         // One tail need sized by seed: (L-1)*m margin book, 50% gap.
         uint256 tailNeed = b - (c * 50) / 100;

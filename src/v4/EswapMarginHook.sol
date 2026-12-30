@@ -99,6 +99,8 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     error InvalidBoughtCurrency();
     error InsufficientResidue(uint256 requested, uint256 available);
     error ZeroSweepRecipient();
+    error ZeroAmount();
+    error NoBadDebt();
     error EmergencyPaused();
     // [AUDIT F-05] Neither a live oracle read nor a cached mark is available.
     error OraclePriceUnavailable();
@@ -221,10 +223,11 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     // specific address its own fee (VIP/partner/tiered pricing).
     mapping(address => uint256) public addressProtocolFeeBps;
     uint256 public totalOpenInterestUSD; // Dynamic tracker of total on-chain Open Interest in USD
-    // [FIX M-1] Running USD-value tracker — avoids the O(n) currency-loop in beforeSwap on every trade
+    // [FIX M-1] Running USD-value tracker ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â avoids the O(n) currency-loop in beforeSwap on every trade
     uint256 public totalCollateralUSDRunning;
     // V5: positionId-keyed
     mapping(uint256 => uint256) public positionCollateralUSD;
+    mapping(uint256 => uint256) public positionBorrowedUSD; // open-time borrowed USD for OI release
     // [FIX H-1] When true, revert if the TWAP oracle is not configured for the pool (set true in production)
     bool public requireTwapOracle;
     // Emergency pause: when true, all new position opens are blocked (close/liquidate/rebalance unaffected)
@@ -236,7 +239,7 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     uint256 public firstPauseTimestamp;
     uint256 public constant MAX_PAUSE_DURATION = 72 hours;
 
-    // Mutable by owner — start at 800 bps (8%) to tolerate genuine market volatility
+    // Mutable by owner ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â start at 800 bps (8%) to tolerate genuine market volatility
     // without false-tripping the TWAP circuit breaker and hurting aggregator success rate.
     uint160 public maxPriceSwingBps = 800;
     // Default maximum leverage. Can be overridden per-pool via setMaxLeverageForPool()
@@ -292,8 +295,8 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     ///      `EswapMarginHookLogic` (which takes the logic2 address), then this
     ///      hook.
     ///
-    ///      The alternative considered — a one-time `initializeLogic()` owner
-    ///      setter — was rejected because `logic2` lives in a storage layout
+    ///      The alternative considered ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â a one-time `initializeLogic()` owner
+    ///      setter ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â was rejected because `logic2` lives in a storage layout
     ///      deliberately kept in lockstep with the delegatecall'd settlement
     ///      (see `logic2` below), and because it would leave a window in which a
     ///      live hook has null logic. Constructor arguments are atomic.
@@ -330,7 +333,7 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
      *         extsload. `_pools[id].slot0` lives at the mapping slot
      *         keccak256(abi.encode(id, uint256(0))) and packs
      *         sqrtPriceX96 (low 160) | tick (160..184) | protocolFee (184..200)
-     *         | lpFee (200..224) — exactly as Pool.State.slot0 in lib/v4-core.
+     *         | lpFee (200..224) ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â exactly as Pool.State.slot0 in lib/v4-core.
      */
     function _slot0(PoolId id)
         internal
@@ -433,7 +436,7 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     // lockstep with EswapMarginHookLogic (C-6).
     mapping(Currency => uint256) public badDebt;
     // [FIX M-9] When true, close/liquidation/rebalance unwind swaps require a
-    // configured standard (deep) pool — no silent fallback to the accounting pool.
+    // configured standard (deep) pool ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â no silent fallback to the accounting pool.
     bool public requireStandardPoolKey;
     // [FIX C-9] Per-currency cooldown for withdrawInsuranceFund (1 withdrawal/day).
     mapping(Currency => uint256) public lastInsuranceWithdrawal;
@@ -442,15 +445,14 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     uint256 public solverFeeShareBps; // default set in initialize/config; cap 10000
     mapping(address => mapping(uint256 => uint256)) internal solverFeeClaimable; // solver => currencyId => amount
     mapping(uint256 => uint256) public pendingSolverFee; // positionId => amount
-    mapping(uint256 => uint256) public pendingSolverFeeCurrencyId; // positionId => currencyId (0 = none)
     // [P2#8] Optional direct liquidator incentive: bps of the post-solver
     // liquidation surplus paid DIRECTLY to the liquidator (debt currency) before
     // the insurance credit/trader payout. Default 0 = insurance-only routing
     // (H-5b). [AUDIT HIGH-10] The 0 default is a DELIBERATE economics decision,
     // not an omission: the 3% LIQUIDATION_REWARD_BPS is always credited to the
     // insurance fund and liquidation liveness is provided by the team-operated
-    // keeper, the solver (whose claim takes precedence over any payout), and —
-    // when the owner opts in via setLiquidatorIncentiveBps — a direct bounty
+    // keeper, the solver (whose claim takes precedence over any payout), and ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â
+    // when the owner opts in via setLiquidatorIncentiveBps ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â a direct bounty
     // that makes liquidations permissionless for external MEV/keeper bots.
     // Raising the default would transfer surplus out of the insurance fund /
     // trader payouts; owners deploying the protocol are expected to set a
@@ -466,12 +468,12 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     // Mirrors EswapMarginHookLogicStorage (appended after `logic2`, same order).
     uint256 public insuranceCoverageBps;
     // V5: positionId-keyed
-    mapping(uint256 => uint256) internal positionEpochById;
     // [AUDIT F-05/F-08] Mirror of EswapMarginHookLogicStorage's appended state.
     // `internal` on purpose: only the delegatecall'd logic reads/writes these, so
     // the hook needs the slots but not the auto-generated getters (byte budget).
-    mapping(address => uint256) internal cachedPriceUsd;
-    mapping(address => uint256) internal cachedPriceAt;
+    // [F-05] Cached oracle mark: price in the high 224 bits, timestamp in the
+    // low 32 - one slot (one SSTORE/SLOAD) instead of two.
+    mapping(address => uint256) internal cachedOracleMark;
     uint256 internal constant MAX_CACHED_PRICE_AGE = 4 hours;
     bytes32 private constant _HOOK_ENTERED_SLOT = keccak256("EswapMarginHook.reentrancy.guard");
 
@@ -490,7 +492,6 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     /// @dev [AUDIT S9-C01] Mirror of EswapMarginHookLogicStorage.payoutCreditsTotal.
     mapping(Currency => uint256) internal payoutCreditsTotal;
     // V5: monotonic source so a reopened position never reuses an epoch.
-    uint256 internal positionEpochCounter;
     // V5: the ACTUAL pool key a position was opened with, so accounting-only
     // pools (no standard execution pool registered) can still be valued,
     // closed and liquidated by positionId.
@@ -567,7 +568,7 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
         NativeTokens.transfer(currency, treasury, amount); // [FIX C-2] [FIX H-1] native-aware
     }
 
-    // ─── Protocol-Owned Residue Sweep ─────────────────────────────────────────
+    // ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ Protocol-Owned Residue Sweep ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬
 
     /**
      * @notice ERC6909 claim balance the hook physically holds inside the PoolManager.
@@ -577,7 +578,7 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     }
 
     /**
-     * @notice Tokens held beyond every ledgered obligation — the only amount
+     * @notice Tokens held beyond every ledgered obligation ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â the only amount
      *         `sweepResidue` may move.
      * @dev Obligation floor = trader collateral claims (`totalCollateral`) +
      *      insurance fund + accrued protocol fees. Registered solver debts are
@@ -648,7 +649,7 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     }
 
     /**
-     * @notice Adds a NEW trading pair at runtime — no protocol redeploy needed.
+     * @notice Adds a NEW trading pair at runtime ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â no protocol redeploy needed.
      * @dev One owner transaction authorizes the hook pool, pins the deep standard
      *      pool used by close/liquidation unwind swaps, anchors the base currency
      *      (what "long" means for this pair), and records both tokens' decimals
@@ -724,15 +725,20 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     }
 
     /**
-     * @notice [A7-LOW-06] Repays outstanding bad debt for a currency using available insurance fund.
+     * @notice Recapitalizes bad debt with fresh tokens (PM-claim backed).
+     * @dev Pulls tokens, settles to PoolManager, mints hook claim, credits insuranceFund,
+     *      then reduces badDebt. Safe: no loose/sweepable claims, no PM-claim desync.
      */
     function repayBadDebt(Currency currency, uint256 amount) external onlyOwner {
-        if (amount == 0 || badDebt[currency] == 0) return;
-        uint256 repayAmount = amount > badDebt[currency] ? badDebt[currency] : amount;
-        if (insuranceFund[currency] < repayAmount) revert UnsupportedFeature();
-        insuranceFund[currency] -= repayAmount;
-        badDebt[currency] -= repayAmount;
-        emit BadDebtRepaid(currency, repayAmount);
+        uint256 debt = badDebt[currency];
+        if (debt == 0) revert NoBadDebt();
+        if (amount == 0) revert ZeroAmount();
+        if (amount > debt) amount = debt;
+        IERC20(Currency.unwrap(currency)).safeTransferFrom(msg.sender, address(this), amount);
+        manager.unlock(abi.encode(currency, SafeCast.toInt128(int256(amount)), false));
+        insuranceFund[currency] += amount;
+        badDebt[currency] = debt - amount;
+        emit BadDebtRepaid(currency, amount);
     }
 
     function getHookFlags() public pure returns (uint160) {
@@ -887,7 +893,7 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
         // margin is compared against the configured USD floor.
         if (!_collateralOk(Currency.unwrap(inputCurrency), marginAmount)) revert CollateralTooLow();
 
-        // V3 TWAP Circuit Breaker — delegated to EswapMarginLib to reduce hook bytecode
+        // V3 TWAP Circuit Breaker ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â delegated to EswapMarginLib to reduce hook bytecode
         _checkV4SpotAgainstV3Twap(key);
 
         // Aggregator-facing risk gates: per-trade and aggregate open-interest
@@ -937,7 +943,7 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
 
     /// @notice Largest borrow (raw units of `inputCurrency`) a NEW leveraged
     ///         (>1x) position may take right now without hitting an OI cap.
-    ///         Returns 0 when the caps are inactive — that means "no protocol
+    ///         Returns 0 when the caps are inactive ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â that means "no protocol
     ///         ceiling", not "no capacity".
     function maxOpenBorrowRaw(Currency inputCurrency) external view returns (uint256) {
         (bool active, uint256 maxSingleUsd, uint256 remainingUsd) = _oiCapacity();
@@ -1015,6 +1021,11 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
         return Currency.unwrap(base) == address(0) ? key.currency0 : base;
     }
 
+    function _baseCurrencyForPool(PoolId poolId, PoolKey memory key) internal view returns (Currency) {
+        Currency base = baseCurrency[poolId];
+        return Currency.unwrap(base) == address(0) ? key.currency0 : base;
+    }
+
     /// @dev Whether buying `boughtCurrency` in this pool is a LONG position.
     function _isLong(PoolKey memory key, Currency boughtCurrency) internal view returns (bool) {
         return Currency.unwrap(boughtCurrency) == Currency.unwrap(_baseCurrency(key));
@@ -1022,7 +1033,7 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
 
     /// @dev The currency actually held as collateral (the one bought by the opening swap).
     function _collateralCurrency(Position memory pos, PoolKey memory key) internal view returns (Currency) {
-        Currency base = _baseCurrency(key);
+        Currency base = _baseCurrencyForPool(pos.poolId, key);
         if (pos.isLong) return base;
         return Currency.unwrap(base) == Currency.unwrap(key.currency0) ? key.currency1 : key.currency0;
     }
@@ -1033,10 +1044,10 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
         return Currency.unwrap(collateral) == Currency.unwrap(key.currency0) ? key.currency1 : key.currency0;
     }
 
-    // ─── EIP-170: `afterSwap` body lives in EswapMarginHookLogic2 ──────────────
-    // The ~900-byte margin-open accounting body was 24,613 → over the 24,576
+    // ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ EIP-170: `afterSwap` body lives in EswapMarginHookLogic2 ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬
+    // The ~900-byte margin-open accounting body was 24,613 ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ over the 24,576
     // runtime cap, so it moved to EswapMarginHookLogic, logic2. This thin stub
-    // must remain DEFINED (a v4 callback can't ride the fallback — BaseHook's
+    // must remain DEFINED (a v4 callback can't ride the fallback ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â BaseHook's
     // virtual stub would match first) and keeps the path a single call under
     // the PoolManager's lock via delegatecall. `lastOraclePrice`/HookSwap are
     // shared storage, so the moved body reads/writes the same slots.
@@ -1059,12 +1070,12 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
 
     function _checkV4SpotAgainstV3Twap(PoolKey memory key) internal view {
         // LIVE-MARKET GUARD (REDEPLOY-3, [FIX H-2]): compare the REAL V4 spot
-        // price of the EXECUTION venue — the configured standard (deep fill) pool
-        // — against the Chainlink-anchored TWAP ratio. The accounting (hook) pool
+        // price of the EXECUTION venue ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â the configured standard (deep fill) pool
+        // ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â against the Chainlink-anchored TWAP ratio. The accounting (hook) pool
         // is empty by design (slot0 frozen at init, never tracks the market), so
         // it carries no honest spot: for accounting-only pairs the guard degrades
         // to verifying the oracle is configured (requireTwapOracle) and otherwise
-        // passes — the accounting/liquidation path is oracle-anchored anyway via
+        // passes ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â the accounting/liquidation path is oracle-anchored anyway via
         // getAmountInUsd(). When a standard pool IS configured, its live slot0 is a
         // genuine independent market read, so deviation > maxPriceSwingBps from the
         // oracle TWAP (e.g. a flash-manipulated or stale fill venue) reverts the
@@ -1102,9 +1113,9 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
     /**
      * @notice Returns the dynamic liquidation threshold for a position in basis points of collateralization.
      * @dev Threshold decreases as leverage increases, giving higher-leverage positions more
-     *      breathing room before liquidation — improving UX and margin aggregator risk scores.
-     *      Formula: 120% - (leverage × 2%), so higher leverage is more forgiving:
-     *        2x → 116%,  3x → 114%,  5x → 110%,  9x → 102%.
+     *      breathing room before liquidation ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â improving UX and margin aggregator risk scores.
+     *      Formula: 120% - (leverage ÃƒÆ’Ã¢â‚¬â€ 2%), so higher leverage is more forgiving:
+     *        2x ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ 116%,  3x ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ 114%,  5x ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ 110%,  9x ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ 102%.
      *      From 10x up the result is clamped to a 10500 bps (105%) floor so the
      *      collateral is still worth more than the borrow at the first
      *      liquidation tick (a 100% floor would open already-bad-debt).
@@ -1145,6 +1156,13 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
         );
     }
 
+    /// @dev Unpacks the cached oracle mark (price high 224 bits, timestamp low 32).
+    function _cachedMark(address token) internal view returns (uint256 price, uint256 at) {
+        uint256 mark = cachedOracleMark[token];
+        price = mark >> 32;
+        at = uint32(mark);
+    }
+
     /// @dev [AUDIT F-04 liveness] True when `token` can be priced: either the
     ///      live feed answers with a non-zero value, or a cached mark exists.
     function _priceAvailable(address token) internal view returns (bool) {
@@ -1155,7 +1173,8 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
                 if (value != 0) return true;
             } catch {}
         }
-        return cachedPriceUsd[token] != 0 && (block.timestamp - cachedPriceAt[token] <= MAX_CACHED_PRICE_AGE);
+        (uint256 markPrice, uint256 markAt) = _cachedMark(token);
+        return markPrice != 0 && (block.timestamp - markAt <= MAX_CACHED_PRICE_AGE);
     }
 
     /// @dev [AUDIT F-05] Live oracle value, or the last cached mark when the live
@@ -1167,9 +1186,8 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
                 return (value, false);
             } catch {}
         }
-        uint256 perWhole = cachedPriceUsd[token];
-        if (perWhole == 0) revert OraclePriceUnavailable();
-        if (block.timestamp - cachedPriceAt[token] > MAX_CACHED_PRICE_AGE) revert OraclePriceUnavailable();
+        (uint256 perWhole, uint256 markAt) = _cachedMark(token);
+        if (perWhole == 0 || block.timestamp - markAt > MAX_CACHED_PRICE_AGE) revert OraclePriceUnavailable();
         uint8 d = tokenDecimals[token];
         if (d == 0) d = 18;
         usd = FullMath.mulDiv(amount, perWhole, 10 ** uint256(d));
@@ -1406,11 +1424,13 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
 
         uint256 pending = pendingSolverFee[positionId];
         if (pending > 0) {
-            uint256 currencyId = pendingSolverFeeCurrencyId[positionId];
             pendingSolverFee[positionId] = 0;
-            pendingSolverFeeCurrencyId[positionId] = 0;
-            solverFeeClaimable[solver][currencyId] += pending;
-            emit SolverFeeCredited(positionId, solver, Currency.wrap(address(uint160(currencyId))), pending);
+            // The pending share is denominated in the position's collateral
+            // currency; derive it instead of storing a second mapping (one cold
+            // SSTORE saved on every open).
+            Currency feeCurrency = _collateralCurrency(pos, _keyForPosition(pos.poolId));
+            solverFeeClaimable[solver][uint256(uint160(Currency.unwrap(feeCurrency)))] += pending;
+            emit SolverFeeCredited(positionId, solver, feeCurrency, pending);
         }
     }
 
@@ -1504,7 +1524,7 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
         return "";
     }
 
-    // ─── Delegatecall to Logic Contract ────────────────────────────────────────
+    // ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ Delegatecall to Logic Contract ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬
 
     /// @dev Delegates the current call to the logic contract. Used by thin
     ///      wrappers for heavy execution functions to keep the hook's runtime
@@ -1534,7 +1554,10 @@ contract EswapMarginHook is BaseHook, IURC2, IURC3, IURC4, IERC6909 {
 
     /// @dev V5 nonce for a position. Bumped on open, cleared on close/liquidation.
     function positionEpoch(bytes32 poolId, address trader) external view returns (uint256) {
-        return positionEpochById[latestPositionId[PoolId.wrap(poolId)][trader]];
+        // The positionId is the epoch: it is monotonic and never reused, and a
+        // closed position reads zero because its record is deleted.
+        uint256 pid = latestPositionId[PoolId.wrap(poolId)][trader];
+        return positions[pid].collateralAmount == 0 ? 0 : pid;
     }
 
     /// @dev Fallback delegates any selector not matching a function on this

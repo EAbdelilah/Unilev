@@ -8,6 +8,7 @@ import {CowOrder} from "./cow/CowOrder.sol";
 import {CowSigning} from "./cow/CowSigning.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 
 /**
  * @title EswapCoWSettlement
@@ -45,7 +46,7 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
  *      that can settle a GPv2 batch can include these fills without bespoke
  *      protocol approval flows.
  */
-contract EswapCoWSettlement is CowSigning {
+contract EswapCoWSettlement is CowSigning, Ownable {
     using CowOrder for CowOrder.Data;
     using SafeERC20 for IERC20;
 
@@ -91,13 +92,26 @@ contract EswapCoWSettlement is CowSigning {
     // [AUDIT CRIT-05] The order's appData must commit the exact leverage the
     // fill is about to apply (an underwriting signal the trader signs).
     error LeverageCommitmentMismatch(bytes32 appData, bytes32 expected);
+    error FeeTooHigh();
+    error ZeroAddress();
+
+    /// @notice Settlement-rail service fee (bps of order margin) charged to the
+    ///         solver in the sell/margin token. Default 0 (unbounded default so
+    ///         existing integrations are unaffected); owner caps at 100 bps.
+    uint256 public protocolFeeBps;
+    /// @notice Recipient of settlement-rail fees.
+    address public feeRecipient;
+
+    event ProtocolFeeBpsSet(uint256 bps);
+    event FeeRecipientSet(address indexed recipient);
+    event RailFeeCharged(bytes32 indexed uid, address indexed solver, address indexed token, uint256 amount);
 
     /// @dev [AUDIT CRIT-05] Legacy tag retained for ABI/discovery tooling.
-    ///      NOTE: this is NO LONGER hashed into `leverageCommitment` — the
+    ///      NOTE: this is NO LONGER hashed into `leverageCommitment` â€” the
     ///      commitment is now the keccak256 of the canonical CoW `fullAppData`
     ///      JSON document (see `appDataJson`), because CoW's `appData` field is
     ///      defined as exactly `keccak256(fullAppData)`. The previous
-    ///      `keccak256(tag ‖ lev)` preimage had no CoW appData record and could
+    ///      `keccak256(tag â€– lev)` preimage had no CoW appData record and could
     ///      never be registered, which made every real order unfillable.
     bytes32 public constant APP_DATA_LEVERAGE_TAG = keccak256("eswap-cow-leverage-v1");
 
@@ -159,10 +173,23 @@ contract EswapCoWSettlement is CowSigning {
 
     /// @param _router          The EswapRouter executing the fill.
     /// @param _gpv2Settlement  The canonical CoW GPv2Settlement address.
-    constructor(EswapRouter _router, address _gpv2Settlement) CowSigning(_gpv2Settlement) {
+    constructor(EswapRouter _router, address _gpv2Settlement) CowSigning(_gpv2Settlement) Ownable(msg.sender) {
         require(address(_router) != address(0) && _gpv2Settlement != address(0), "zero address");
         router = _router;
         gpv2Settlement = _gpv2Settlement;
+        feeRecipient = msg.sender;
+    }
+
+    function setProtocolFeeBps(uint256 bps) external onlyOwner {
+        if (bps > 100) revert FeeTooHigh();
+        protocolFeeBps = bps;
+        emit ProtocolFeeBpsSet(bps);
+    }
+
+    function setFeeRecipient(address recipient) external onlyOwner {
+        if (recipient == address(0)) revert ZeroAddress();
+        feeRecipient = recipient;
+        emit FeeRecipientSet(recipient);
     }
 
     /// @notice Fill a single CoW order into a leveraged position.
@@ -231,7 +258,7 @@ contract EswapCoWSettlement is CowSigning {
             revert ReceiverMismatch(order.receiver, owner);
         }
 
-        // Order UID = orderDigest ‖ owner ‖ validTo (56 bytes) — the exact CoW
+        // Order UID = orderDigest â€– owner â€– validTo (56 bytes) â€” the exact CoW
         // unique identifier, used for replay protection. [AUDIT LOW-6] hashed to
         // a fixed bytes32 key so a hostile order payload cannot bloat the table.
         bytes memory orderUid = abi.encodePacked(orderDigest, owner, order.validTo);
@@ -244,7 +271,7 @@ contract EswapCoWSettlement is CowSigning {
         if (margin == 0) revert InvalidAmount();
 
         // [AUDIT CRIT-05] The position's leverage sets the trader's debt
-        // liability — an exposure the CoW order itself never commits to. A
+        // liability â€” an exposure the CoW order itself never commits to. A
         // solver must therefore fill EXACTLY the leverage the trader committed
         // in the signed appData. Any deviation (or a free-form appData) is
         // rejected: it would let a solver open the position at an arbitrary
@@ -304,20 +331,15 @@ contract EswapCoWSettlement is CowSigning {
         // BORROW leg is returned on close, so the trader walks away with the
         // margin. Prefer the ORDER OWNER's own pre-approved sell leg (the CoW
         // "sell" side) and fall back to the solver only when the owner has not
-        // approved this settlement — that is the GPv2-batch case, where the
+        // approved this settlement â€” that is the GPv2-batch case, where the
         // canonical settlement has already moved the sell amount to the solver.
-        address marginSource = params.solver;
-        bool pulledFromOwner = false;
-        if (IERC20(order.sellToken).allowance(owner, address(this)) >= margin) {
-            (bool ok, bytes memory ret) = order.sellToken.call(
-                abi.encodeCall(IERC20.transferFrom, (owner, address(this), margin))
-            );
-            if (ok && (ret.length == 0 || abi.decode(ret, (bool)))) {
-                pulledFromOwner = true;
-                marginSource = owner;
-            }
-        }
-        if (!pulledFromOwner) {
+        // Margin funding: prefer owner pre-approved sell leg. Allow solver-funded fill
+        // only when owner has NOT approved (no allowance). If owner approved but pull
+        // fails (front-run / balance moved), revert instead of silently draining solver.
+        uint256 ownerAllowance = IERC20(order.sellToken).allowance(owner, address(this));
+        if (ownerAllowance >= margin) {
+            IERC20(order.sellToken).safeTransferFrom(owner, address(this), margin);
+        } else {
             IERC20(order.sellToken).safeTransferFrom(params.solver, address(this), margin);
         }
         IERC20(order.sellToken).forceApprove(address(router), margin);
@@ -326,6 +348,14 @@ contract EswapCoWSettlement is CowSigning {
         // The router consumes exactly `margin`; reset the standing approval so no
         // residual allowance survives the fill.
         IERC20(order.sellToken).forceApprove(address(router), 0);
+
+        // Settlement-rail fee: charged to the solver in the sell/margin token.
+        // Pulled directly to the fee recipient so it never mixes with order funds.
+        uint256 railFee = (margin * protocolFeeBps) / 10_000;
+        if (railFee > 0) {
+            IERC20(order.sellToken).safeTransferFrom(params.solver, feeRecipient, railFee);
+            emit RailFeeCharged(uid, params.solver, order.sellToken, railFee);
+        }
 
         emit OrderFilled(orderUid, owner, params.solver, margin, params.leverage);
     }
@@ -345,7 +375,7 @@ contract EswapCoWSettlement is CowSigning {
         if (order.validTo < block.timestamp) revert OrderExpired(order.validTo, block.timestamp);
     }
 
-    // ─── Off-chain helpers / resolvability ────────────────────────────────
+    // â”€â”€â”€ Off-chain helpers / resolvability â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /// @dev [AUDIT M-05] Extract a 4-byte selector from a caught revert payload.
     ///      Empty reverts map to `bytes4(0)` so the log still distinguishes the

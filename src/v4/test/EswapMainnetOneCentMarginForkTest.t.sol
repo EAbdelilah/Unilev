@@ -46,7 +46,15 @@ contract EswapMainnetOneCentMarginForkTest is Test {
     bool rpcAvailable;
 
     function setUp() public {
-        string memory rpcUrl = vm.envOr("BASE_RPC_URL", string("https://mainnet.base.org"));
+        // No public default: a flaky public endpoint turns a fork setUp into an
+        // EVM database error that cannot be caught. Without a configured RPC
+        // the tests skip deterministically.
+        string memory rpcUrl = vm.envOr("BASE_RPC_URL", string(""));
+        if (bytes(rpcUrl).length == 0) {
+            rpcAvailable = false;
+            vm.skip(true);
+            return;
+        }
         vm.createSelectFork(rpcUrl);
         if (block.chainid != 8453) {
             rpcAvailable = false;

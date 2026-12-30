@@ -43,7 +43,8 @@ contract EswapSecurityTest is BaseV4Test {
         vm.stopPrank();
 
         uint256 claimId = uint256(uint160(address(token1)));
-        assertEq(hook._claimBalances(address(this), claimId), 479.52 ether);
+        // 5x tiered open fee = 25bps of 480 = 1.2, so collateral/claim = 478.8
+        assertEq(hook._claimBalances(address(this), claimId), 478.8 ether);
 
         // bob attempts to transfer alice's funds
         address bob = address(0xBAD);

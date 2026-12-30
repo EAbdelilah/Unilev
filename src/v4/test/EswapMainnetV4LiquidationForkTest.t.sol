@@ -385,6 +385,7 @@ minAmountOut: 0
         uint256 traderQuoteBefore,
         uint256 keeperQuoteBefore,
         uint256 insuranceBefore,
+        uint256 protocolFeeBefore,
         uint256 hookWethBefore,
         uint256 hookUsdcBefore,
         uint256 minOutUsed,
@@ -402,7 +403,8 @@ minAmountOut: 0
         uint256 traderGot = RealIERC20(quote).balanceOf(trader) - traderQuoteBefore;
         uint256 keeperGot = RealIERC20(quote).balanceOf(keeper) - keeperQuoteBefore;
         uint256 insuranceGot = hook.insuranceFund(Currency.wrap(quote)) - insuranceBefore;
-        uint256 received = solverGot + traderGot + insuranceGot + keeperGot;
+        uint256 protocolFeeGot = hook.protocolFees(Currency.wrap(quote)) - protocolFeeBefore;
+        uint256 received = solverGot + traderGot + insuranceGot + keeperGot + protocolFeeGot;
 
         // Solver repaid exactly the registered principal (borrowed leg, 0% interest).
         assertEq(solverGot, borrowedAtOpen, "solver made exactly whole");
@@ -413,13 +415,14 @@ minAmountOut: 0
             received, liveExpectedOut, liveExpectedOut * 3 / 100 + 1000, "proceeds near LIVE-price expectation"
         );
 
-        // [FIX H-5b] The insurance fund earns exactly floor(3% of the
-        // post-solver surplus), whoever triggers the liquidation — the
-        // liquidator itself is NOT paid.
-        assertEq(keeperGot, 0, "liquidator is not paid; 3% carves to insurance");
+        // [FIX H-5b] The liquidation reward is 3% of the post-solver surplus,
+        // split 90% insurance / 10% protocol; the liquidator itself is NOT paid.
+        assertEq(keeperGot, 0, "liquidator is not paid; 3% carves to insurance+protocol");
+        uint256 rewardTotal = insuranceGot + protocolFeeGot;
         assertEq(
-            insuranceGot, FullMath.mulDiv(traderGot + insuranceGot, 300, 10000), "insurance gets 3% of surplus"
+            rewardTotal, FullMath.mulDiv(traderGot + rewardTotal, 300, 10000), "3% of surplus to insurance+protocol"
         );
+        assertEq(protocolFeeGot, rewardTotal / 10, "protocol takes 10% of the liquidation reward");
         assertGt(traderGot, 0, "trader residual positive");
 
         // No unbounded token residue in the hook. Residue observed on live
@@ -610,6 +613,7 @@ uint256 solverQuoteBefore = RealIERC20(quote).balanceOf(solver);
         uint256 traderQuoteBefore = RealIERC20(quote).balanceOf(trader);
         uint256 keeperQuoteBefore = RealIERC20(quote).balanceOf(keeper);
         uint256 insuranceBefore = hook.insuranceFund(Currency.wrap(quote));
+        uint256 protocolFeeBefore = hook.protocolFees(Currency.wrap(quote));
         uint256 hookWethBefore = _baseBalance(address(hook));
         uint256 hookUsdcBefore = RealIERC20(quote).balanceOf(address(hook));
 
@@ -650,6 +654,7 @@ _assertLiquidatedCleanly(
             traderQuoteBefore,
             keeperQuoteBefore,
             insuranceBefore,
+            protocolFeeBefore,
             hookWethBefore,
             hookUsdcBefore,
             minOut,
@@ -714,6 +719,7 @@ int24 tickBefore = _slot0Tick(deepRealKey());
         uint256 traderQuoteBefore = RealIERC20(quote).balanceOf(trader);
         uint256 keeperQuoteBefore = RealIERC20(quote).balanceOf(keeper);
         uint256 insuranceBefore = hook.insuranceFund(Currency.wrap(quote));
+        uint256 protocolFeeBefore = hook.protocolFees(Currency.wrap(quote));
         uint256 hookWethBefore = _baseBalance(address(hook));
         uint256 hookUsdcBefore = RealIERC20(quote).balanceOf(address(hook));
 
@@ -736,6 +742,7 @@ _assertLiquidatedCleanly(
             traderQuoteBefore,
             keeperQuoteBefore,
             insuranceBefore,
+            protocolFeeBefore,
             hookWethBefore,
             hookUsdcBefore,
             minOut,
@@ -804,6 +811,7 @@ contract EswapMainnetV4LiquidationForkRebalanceTest is EswapMainnetV4Liquidation
         uint256 traderQuoteBefore = RealIERC20(quote).balanceOf(trader);
         uint256 keeperQuoteBefore = RealIERC20(quote).balanceOf(keeper);
         uint256 insuranceBefore = hook.insuranceFund(Currency.wrap(quote));
+        uint256 protocolFeeBefore = hook.protocolFees(Currency.wrap(quote));
         uint256 hookWethBefore = _baseBalance(address(hook));
         uint256 hookUsdcBefore = RealIERC20(quote).balanceOf(address(hook));
 
@@ -825,6 +833,7 @@ _assertLiquidatedCleanly(
             traderQuoteBefore,
             keeperQuoteBefore,
             insuranceBefore,
+            protocolFeeBefore,
             hookWethBefore,
             hookUsdcBefore,
             minOut,

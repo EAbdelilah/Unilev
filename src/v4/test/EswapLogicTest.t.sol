@@ -59,8 +59,8 @@ contract EswapLogicTest is BaseV4Test {
 
         (address trader, uint256 collateral, uint256 borrow, uint8 lev,,,,,) = V5LegacyCompat.positions(address(hook), key.toId(), address(this));
         assertEq(trader, address(this));
-        // positionCollateral = boughtAmount * (1 - 0.1% fee) = 48 ether * 9990/10000
-        assertEq(collateral, (48 ether * 9990) / 10000);
+        // positionCollateral = boughtAmount * (1 - 25 bps tiered fee at 5x) = 48 ether * 9975/10000
+        assertEq(collateral, (48 ether * 9975) / 10000);
         assertEq(borrow, 40 ether);
         assertEq(lev, 5);
     }

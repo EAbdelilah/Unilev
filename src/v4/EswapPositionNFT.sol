@@ -37,4 +37,12 @@ contract EswapPositionNFT is ERC721, Ownable {
     function exists(uint256 positionId) external view returns (bool) {
         return _ownerOf(positionId) != address(0);
     }
+
+    /// @dev V5 positions are non-transferable: accounting/claims are keyed by pos.trader.
+    ///      Mint (from==0) and burn (to==0) remain allowed.
+    function _update(address to, uint256 tokenId, address auth) internal override returns (address) {
+        address from = _ownerOf(tokenId);
+        if (from != address(0) && to != address(0)) revert NotHook();
+        return super._update(to, tokenId, auth);
+    }
 }

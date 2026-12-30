@@ -57,6 +57,7 @@ interface IEswapSolverVaultLike {
     function isBorrower(address account) external view returns (bool);
     function borrow(uint256 positionId, uint256 assets, address to) external;
     function attributeRepayment(uint256 positionId, uint256 assets) external;
+    function attributeProfit(uint256 positionId, uint256 profit) external;
     function positionPrincipal(uint256 positionId) external view returns (uint256);
 }
 
@@ -384,6 +385,11 @@ contract EswapRouter is
     ///         borrow leg from escrow (no per-trade approval/balance needed).
     function depositBorrowEscrow(address token, uint256 amount) external {
         if (amount == 0) revert BorrowEscrowZero();
+        address ext = address(routerExt);
+        if (ext != address(0)) {
+            (bool ok, bytes memory ret) = ext.staticcall(abi.encodeWithSignature("isBorrowTokenAllowed(address)", token));
+            if (!ok || ret.length < 32 || !abi.decode(ret, (bool))) revert InvalidAmount();
+        }
         IERC20(token).safeTransferFrom(msg.sender, address(this), amount);
         erc20BorrowEscrow[msg.sender][token] += amount;
         emit BorrowEscrowDeposited(msg.sender, token, amount);
@@ -433,6 +439,7 @@ contract EswapRouter is
     // [P0#1] Permissionless-solver (LendingIntent) errors.
     error BorrowEscrowZero();
     error InsufficientBorrowEscrow(uint256 available, uint256 required);
+    error VaultBorrowMismatch(uint256 expected, uint256 received);
     error IntentAlreadyFilled();
     error IntentPoolMismatch();
     error IntentStandardPoolMismatch();
@@ -1140,7 +1147,7 @@ contract EswapRouter is
                 // receivable), then the solver's pre-funded ERC20 escrow, topping
                 // up from a direct transferFrom with whatever neither covers.
                 address inputToken = Currency.unwrap(input);
-                uint256 fromVault = _drawFromVault(params.solver, positionId, borrowAmount, vaultCredit);
+                uint256 fromVault = _drawFromVault(params.solver, positionId, borrowAmount, vaultCredit, inputToken);
                 uint256 remaining = borrowAmount - fromVault;
                 uint256 escrowed = erc20BorrowEscrow[params.solver][inputToken];
                 uint256 fromEscrow = remaining == 0 ? 0 : (escrowed >= remaining ? remaining : escrowed);
@@ -1589,19 +1596,35 @@ contract EswapRouter is
 
     /// @dev Credit the vault-asset inflow of a settlement to the position
     ///      receivable so NAV never double-counts cash and receivable.
+    ///      SECURITY: only the owed principal is attributed. We intentionally do
+    ///      NOT infer "profit" from a raw vault-wide balance delta because unrelated
+    ///      inflows/donations could misattribute or drain protocol share. Realized
+    ///      vault profit must be attributed explicitly by an authorized reporter.
     function _attributeVaultRepayment(address solver, uint256 positionId, address vaultAsset, uint256 vaultBefore)
         internal
     {
         if (vaultAsset == address(0)) return;
-        uint256 received = IERC20(vaultAsset).balanceOf(solver) - vaultBefore;
-        if (received == 0) return;
-        try IEswapSolverVaultLike(solver).attributeRepayment(positionId, received) {} catch {}
+        uint256 balanceAfter = IERC20(vaultAsset).balanceOf(solver);
+        if (balanceAfter <= vaultBefore) return;
+        uint256 received = balanceAfter - vaultBefore;
+        uint256 owed;
+        try IEswapSolverVaultLike(solver).positionPrincipal(positionId) returns (uint256 p) {
+            owed = p;
+        } catch {
+            return;
+        }
+        uint256 repay = received > owed ? owed : received;
+        if (repay == 0) return;
+        try IEswapSolverVaultLike(solver).attributeRepayment(positionId, repay) {} catch {
+            return;
+        }
     }
 
-    /// @dev True when `solver` is a contract that authorized this router as a
-    ///      borrower of its credit. Wallet-consent rules do not apply: the solver
-    ///      is the lender, not a token holder being drawn on.
+    /// @dev True when `solver` is a governance-approved solver contract that has
+    ///      authorized this router as a borrower. This avoids trusting arbitrary
+    ///      contracts that merely return `isBorrower=true`.
     function _vaultHasCredit(address solver) internal view returns (bool) {
+        if (!registeredSolvers[solver]) return false;
         if (solver.code.length == 0) return false;
         (bool ok, bytes memory ret) =
             solver.staticcall(abi.encodeCall(IEswapSolverVaultLike.isBorrower, (address(this))));
@@ -1609,12 +1632,17 @@ contract EswapRouter is
     }
 
     /// @dev Draw the borrow leg from a solver vault when it is one for `token`.
-    function _drawFromVault(address solver, uint256 positionId, uint256 amount, bool vaultCredit)
+    ///      Verifies the router actually received the borrowed assets.
+    function _drawFromVault(address solver, uint256 positionId, uint256 amount, bool vaultCredit, address inputToken)
         internal
         returns (uint256 drawn)
     {
         if (!vaultCredit) return 0;
+        uint256 balBefore = IERC20(inputToken).balanceOf(address(this));
         IEswapSolverVaultLike(solver).borrow(positionId, amount, address(this));
+        uint256 balAfter = IERC20(inputToken).balanceOf(address(this));
+        uint256 received = balAfter - balBefore;
+        if (received != amount) revert VaultBorrowMismatch(amount, received);
         return amount;
     }
 

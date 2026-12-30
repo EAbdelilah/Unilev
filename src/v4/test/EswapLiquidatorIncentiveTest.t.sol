@@ -112,8 +112,9 @@ contract EswapLiquidatorIncentiveTest is BaseV4Test {
         assertEq(
             token0.balanceOf(liquidator) - liquidatorBefore, 0.05 ether, "floor bounty paid to the initiator"
         );
-        assertEq(hook.insuranceFund(key.currency0), 0.3 ether, "3% reward lands in the insurance fund");
-        // Solver repaid 20, bounty 0.05, insurance 0.3, trader 9.65 = full 30 ether.
+        assertEq(hook.insuranceFund(key.currency0), 0.27 ether, "90% of 3% reward lands in the insurance fund");
+        assertEq(hook.protocolFees(key.currency0), 0.03 ether, "protocol takes 10% of the liquidation reward");
+        // Solver repaid 20, bounty 0.05, insurance 0.27 + protocol 0.03, trader 9.65 = full 30 ether.
         assertEq(token0.balanceOf(solver), 20 ether, "solver principal repaid");
         assertEq(token0.balanceOf(address(this)) - traderBefore, 9.65 ether, "trader keeps post-reward remainder");
     }
@@ -130,12 +131,13 @@ contract EswapLiquidatorIncentiveTest is BaseV4Test {
         V5LegacyCompat.routerLiquidate(address(router), address(hook), key, address(this), 0);
 
         // Surplus = 30 - 20 = 10 ether. Liquidator gets 0.2 DIRECTLY, the
-        // insurance fund still receives the 3% reward (0.3), solver repaid 20,
-        // trader keeps 9.5.
+        // liquidation reward (0.3) splits 0.27 insurance / 0.03 protocol,
+        // solver repaid 20, trader keeps 9.5.
         assertEq(
             token0.balanceOf(liquidator) - liquidatorBefore, 0.2 ether, "direct incentive paid to the liquidator"
         );
-        assertEq(hook.insuranceFund(key.currency0), 0.3 ether, "insurance reward unchanged by the split");
+        assertEq(hook.insuranceFund(key.currency0), 0.27 ether, "insurance reward unchanged by the split");
+        assertEq(hook.protocolFees(key.currency0), 0.03 ether, "protocol cut of liquidation reward");
         assertEq(token0.balanceOf(solver), 20 ether, "solver principal repaid");
         assertEq(
             token0.balanceOf(address(this)) - traderBefore, 9.5 ether, "trader payout is net of the incentive"

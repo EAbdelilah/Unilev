@@ -75,7 +75,13 @@ contract EswapHookConstructorTest is Test {
 
         EswapMarginHook hook = EswapMarginHook(payable(where));
         assertEq(address(hook.hookLogic()), logic, "hookLogic not stored");
-        assertEq(_logic2Of(where), logic2, "logic2 not stored");
+        // Functional proof that logic2 is wired: rebalancePosition is routed
+        // hook -> Logic1 fallback -> logic2 and must reach Logic2's
+        // NoActivePosition guard. A zero logic2 would delegatecall to an empty
+        // account and silently succeed instead.
+        vm.prank(owner);
+        vm.expectRevert(EswapMarginHook.NoActivePosition.selector);
+        hook.rebalancePosition(0);
         assertEq(hook.owner(), owner, "owner not stored");
         assertEq(address(hook.priceFeed()), address(priceFeed), "priceFeed not stored");
         assertEq(address(hook.manager()), address(manager), "manager not stored");

@@ -1,7 +1,10 @@
 # V5 Deployment Checklist (frozen for the audit candidate)
 
-Status: REHEARSED on a Base fork. Not executed on-chain.
-Sources: commit `54fef24` (on top of `v5-audit-candidate` `899044c`).
+Status: REHEARSED on a Base fork (pre-fee-model build). Not executed on-chain.
+Sources: commit `54fef24` (on top of `v5-audit-candidate` `899044c`), plus the
+uncommitted fee-model/gas round (`docs/V5_FEE_MODEL.md`). **Re-mine the salt,
+re-run the dry-run and update the rehearsal addresses below before broadcasting
+the fee-model build.**
 
 ## 0. Preconditions (all must be true)
 
@@ -24,6 +27,15 @@ Sources: commit `54fef24` (on top of `v5-audit-candidate` `899044c`).
 | `TREASURY` (optional) | defaults to the deployer |
 | `SOLVER_ADDRESS` (optional) | defaults to the deployer |
 | `RESERVE_FACTOR`, `MAX_PRICE_SWING_BPS`, `DEFAULT_MAX_LEVERAGE`, `REQUIRE_TWAP_ORACLE`, `MIN_COLLATERAL_USD` (optional) | hook config defaults |
+| `V5_TIMELOCK_ADDRESS` | required; receives vault treasury + ownership (MUST NOT be deployer EOA) |
+| `V5_VAULT_REPORTER` (optional) | extra vault reporter (defaults deployer; router is always added) |
+| `V5_VAULT_PROFIT_SHARE_BPS` (optional) | default 1000 (10% mudarabah share, cap 5000) |
+| `V5_VAULT_INSTANT_WITHDRAW_FEE_BPS` (optional) | default 10 (0.10% ujrah, cap 500) |
+| `V5_HOOK_SOLVER_FEE_SHARE_BPS` (optional) | default 5000 (solver share of open fee + close profit fee, cap 10000) |
+| `V5_ROUTER_EXT_ADDRESS` | required for hardening; RouterExt allowlist/ownership |
+| `V5_ENFORCE_BORROW_TOKEN_ALLOWLIST` (optional) | default true; RouterExt fail-closed allowlist |
+| `V5_REQUIRE_TWAP_ORACLE` (optional) | default true; must remain true in production |
+| `V5_EXTRA_ALLOWED_BORROW_TOKEN` (optional) | additional allowlisted borrow token (e.g. WETH) |
 
 ## 2. Mine the hook salt (same build as the deploy)
 
@@ -89,16 +101,24 @@ FOUNDRY_PROFILE=deploy forge script scripts/v4/DeployV5Base.s.sol:DeployV5Base \
 
 - [ ] `hook.setPositionNft(positionNFT)` (already done by the script) and `positionNFT.setHook(hook)`.
 - [ ] `vault.setBorrower(V5_ROUTER_ADDRESS, true)`.
+- [ ] `vault.setReporter(V5_ROUTER_ADDRESS, true)` (required: router attributes principal + realized profit).
 - [ ] `vault.setReporter(deployer, true)` then `setReporter(opsMultisig, true)` and revoke the EOA before scaling.
+- [ ] `vault.setTreasury(V5_TIMELOCK_ADDRESS)`, `vault.setProfitShareBps(1000)`, `vault.setInstantWithdrawFeeBps(10)` (done by `PostDeployV5`).
+- [ ] `hook.setSolverFeeShareBps(5000)` (done by `PostDeployV5`).
 - [ ] 1 USDC seed deposit; verify `totalAssets`, share price and `maxWithdraw`.
 - [ ] Hook config: authorized pools, standard pool keys, base currencies, OI caps, TWAP requirement, min collateral.
+- [ ] Run PostDeployV5.s.sol: enforces TWAP oracle, sets borrow-token allowlist (fail-closed) for vault asset (+ extra), configures treasury/fees, initiates ownership transfer to timelock.
+- [ ] Run VerifyV5Config.s.sol: must pass (owner/treasury==timelock, TWAP required, allowlist enforced, vault asset allowlisted).
 - [ ] Solver whitelist / notional caps; insurance seeding.
+- [ ] Settlement rail fees: verify all four rails default to `protocolFeeBps == 0` and `feeRecipient == deployer`; enable only after launch (`setProtocolFeeBps` <= 100 + `setFeeRecipient`).
+- [ ] Relay env: `RELAY_NETTING_FEE_BPS` / `RELAY_NETTING_REBATE_BPS` default 0 (rebate <= fee, both <= 100); set only if charging netting.
 - [ ] `node javascript/update-dashboard.js`; point the dashboard at V5.
 
 ## 6. Ownership
 
-- [ ] Transfer hook / router / treasury / vault-factory / vault ownership to the timelock.
-- [ ] Verify `owner()` on every contract; no EOA retains admin rights.
+- [ ] Transfer hook / router / routerExt / vault-factory / vault / settlement-rail / keeper / adapter / quoter ownership to the timelock (Ownable2Step requires timelock `acceptOwnership()`).
+- [ ] Verify `owner()` on every contract; no EOA retains admin rights (including deployer). Verify borrow-token allowlist enforcement is ON.
+- [ ] Verify `vault.treasury() == timelock`, `hook.solverFeeShareBps() == 5000`, and fee events for the initial config.
 
 ## 7. Abort / rollback criteria
 

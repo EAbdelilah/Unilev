@@ -108,10 +108,12 @@ contract EswapLiquidationKeeperTest is BaseV4Test {
         // executing keeper is paid the `LIQUIDATOR_MIN_INCENTIVE_BPS = 50` floor
         // out of the trader payout so liquidation stays economically viable.
         // Surplus = 30 received - 20 repaid = 10 -> keeper = 10 x 50/10,000 =
-        // 0.05, insurance credit = 3% x 10 = 0.3, trader keeps 9.95.
+        // 0.05, liquidation reward = 3% x 10 = 0.3 split 90/10:
+        // insurance 0.27, protocol 0.03, trader keeps 9.95.
         assertEq(token0.balanceOf(address(keeper)), 0.05 ether, "keeper earns the 50 bps incentive floor");
         assertEq(token0.balanceOf(automation), 0, "automation (trigger) writes nothing");
-        assertEq(hook.insuranceFund(key.currency0), 0.3 ether, "3% liquidation reward lands in the insurance fund");
+        assertEq(hook.insuranceFund(key.currency0), 0.27 ether, "90% of liquidation reward lands in insurance");
+        assertEq(hook.protocolFees(key.currency0), 0.03 ether, "10% protocol cut of liquidation reward");
     }
 
     function test_Keeper_CheckData_OffChainCandidates() public {

@@ -38,6 +38,17 @@ contract EswapUniswapXSettlement is Ownable {
     error InsufficientBorrowEscrow(uint256 available, uint256 required);
     error InvalidTraderSignature();
     error NonceAlreadyUsed();
+    error FeeTooHigh();
+
+    /// @notice Settlement-rail service fee (bps of margin) charged to the solver
+    ///         in the margin token. Default 0; owner-capped at 100 bps.
+    uint256 public protocolFeeBps;
+    /// @notice Recipient of settlement-rail fees.
+    address public feeRecipient;
+
+    event ProtocolFeeBpsSet(uint256 bps);
+    event FeeRecipientSet(address indexed recipient);
+    event RailFeeCharged(address indexed solver, address indexed token, uint256 amount);
 
     event LeveragedFillOpened(
         address indexed solver,
@@ -51,6 +62,7 @@ contract EswapUniswapXSettlement is Ownable {
     constructor(EswapRouter _router) Ownable(msg.sender) {
         if (address(_router) == address(0)) revert ZeroAddress();
         router = _router;
+        feeRecipient = msg.sender;
         DOMAIN_SEPARATOR = keccak256(
             abi.encode(
                 keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
@@ -60,6 +72,18 @@ contract EswapUniswapXSettlement is Ownable {
                 address(this)
             )
         );
+    }
+
+    function setProtocolFeeBps(uint256 bps) external onlyOwner {
+        if (bps > 100) revert FeeTooHigh();
+        protocolFeeBps = bps;
+        emit ProtocolFeeBpsSet(bps);
+    }
+
+    function setFeeRecipient(address recipient) external onlyOwner {
+        if (recipient == address(0)) revert ZeroAddress();
+        feeRecipient = recipient;
+        emit FeeRecipientSet(recipient);
     }
 
     struct FillParams {
@@ -143,6 +167,14 @@ contract EswapUniswapXSettlement is Ownable {
 
         router.swapMultiPoolForSolverFunded(sp, p.trader, address(this));
         IERC20(p.marginToken).forceApprove(address(router), 0);
+
+        // Settlement-rail fee: charged to the solver in the margin token,
+        // pulled directly to the fee recipient.
+        uint256 railFee = (p.margin * protocolFeeBps) / 10_000;
+        if (railFee > 0) {
+            IERC20(p.marginToken).safeTransferFrom(solver, feeRecipient, railFee);
+            emit RailFeeCharged(solver, p.marginToken, railFee);
+        }
 
         emit LeveragedFillOpened(solver, p.trader, p.marginToken, p.margin, p.leverage, borrow);
     }
