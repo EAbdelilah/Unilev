@@ -158,6 +158,9 @@ contract EswapMainnetEnsoFullCycleForkTest is Test, IUnlockCallback {
         router = EswapRouter(payable(MainnetEnsoRoute.TAKER));
         console2.log("[step] wiring");
         hook.setRouterAndMinCollateralUsd(address(router), 0);
+        // Router open paths pin the collateral recipient to the governance-set
+        // trusted hook (C-01/S10-H01); the fixture must wire it like production.
+        router.setTrustedHook(address(hook));
         router.setSolverWhitelist(solver, true);
         if (MainnetEnsoRoute.EXCHANGE_PROXY != address(0)) {
             router.setAllowedAggregator(MainnetEnsoRoute.EXCHANGE_PROXY, true);

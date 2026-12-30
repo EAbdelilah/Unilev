@@ -58,6 +58,14 @@ contract EswapJITSpotTest is Test {
 
     function setUp() public {
         solver = vm.addr(solverPk);
+        // Fork-robustness: under `forge test --fork-url ...` the derived solver
+        // address can already carry a proxy on the live chain, which would absorb
+        // the native solver leg instead of crediting an EOA (and break the
+        // `solver.balance == amountIn` assertions). Pin a code-free, zero-balance
+        // account so the native-leg accounting is deterministic in both modes.
+        vm.etch(solver, "");
+        vm.deal(solver, 0);
+        vm.deal(swapper, 0);
         manager = new PoolManagerRealTokenMock();
         PriceFeedMockJIT priceFeed = new PriceFeedMockJIT();
 
@@ -127,8 +135,11 @@ contract EswapJITSpotTest is Test {
             nonce: uint256(keccak256(abi.encodePacked(address(this), block.number))) % 100000 + 1
         });
 
+        // NOTE: `_signJIT` performs external view calls, so the signature must be
+        // built BEFORE `vm.prank` (a one-shot prank is consumed by the first call).
+        bytes memory sig = _signJIT(params);
         vm.prank(swapper);
-        ext.executeJITSpotSwap(params, _signJIT(params));
+        ext.executeJITSpotSwap(params, sig);
         uint256 swapperTok0After = token0.balanceOf(swapper);
         uint256 swapperTok1After = token1.balanceOf(swapper);
         uint256 solverTok0After = token0.balanceOf(solver);
@@ -158,9 +169,10 @@ contract EswapJITSpotTest is Test {
 
         // [AUDIT HIGH-1] A non-swapper (here the solver) must NOT be able to
         // initiate a JIT that pulls the swapper's funds.
+        bytes memory sig = _signJIT(params); // build sig before the one-shot prank
         vm.prank(solver);
         vm.expectRevert("Only swapper can execute JIT");
-        ext.executeJITSpotSwap(params, _signJIT(params));
+        ext.executeJITSpotSwap(params, sig);
     }
 
     // ─── [AUDIT HIGH-2] Trustless fill-price floor ───────────────────────────
@@ -184,9 +196,12 @@ contract EswapJITSpotTest is Test {
             nonce: 1
         });
 
+        // Build the signature before `vm.expectRevert`/`vm.prank`: `_signJIT` makes
+        // external view calls that would consume the one-shot cheat.
+        bytes memory sig = _signJIT(params);
         vm.prank(swapper);
         vm.expectRevert();
-        ext.executeJITSpotSwap(params, _signJIT(params));
+        ext.executeJITSpotSwap(params, sig);
     }
 
     function test_JITSpot_AcceptsFillAtOrAboveOracleFloor() public {
@@ -205,8 +220,9 @@ contract EswapJITSpotTest is Test {
             nonce: 1
         });
 
+        bytes memory sig = _signJIT(params); // before the one-shot prank
         vm.prank(swapper);
-        ext.executeJITSpotSwap(params, _signJIT(params));
+        ext.executeJITSpotSwap(params, sig);
     }
 
     function test_JITSpot_FloorArmedByDefault() public {
@@ -224,9 +240,10 @@ contract EswapJITSpotTest is Test {
             nonce: 1
         });
 
+        bytes memory sig = _signJIT(params); // before the one-shot prank
         vm.prank(swapper);
         vm.expectRevert();
-        ext.executeJITSpotSwap(params, _signJIT(params));
+        ext.executeJITSpotSwap(params, sig);
     }
 
     function test_SetJitOracleFloorLeniencyBps_RejectsAbove1000() public {
@@ -269,8 +286,9 @@ contract EswapJITSpotTest is Test {
             nonce: 1
         });
 
+        bytes memory sig = _signJIT(params); // before the one-shot prank
         vm.prank(swapper);
-        ext.executeJITSpotSwap{value: amountIn}(params, _signJIT(params));
+        ext.executeJITSpotSwap{value: amountIn}(params, sig);
 
         // Swapper paid exactly the input in ETH (no stray value kept by the Ext)
         assertEq(swapper.balance, swapperEthBefore - amountIn, "swapper should pay input ETH");
@@ -310,8 +328,9 @@ contract EswapJITSpotTest is Test {
             nonce: 1
         });
 
+        bytes memory sig = _signJIT(params); // before the one-shot prank
         vm.prank(swapper);
-        ext.executeJITSpotSwap{value: sent}(params, _signJIT(params));
+        ext.executeJITSpotSwap{value: sent}(params, sig);
 
         // Only the input amount should be net-paid; the surplus comes back.
         assertEq(swapper.balance, before - amountIn, "surplus should be refunded");
@@ -341,9 +360,10 @@ contract EswapJITSpotTest is Test {
             nonce: 1
         });
 
+        bytes memory sig = _signJIT(params); // before the one-shot prank
         vm.prank(swapper);
         vm.expectRevert(EswapRouterExt.JitNativeCurrencyUnsupported.selector);
-        ext.executeJITSpotSwap(params, _signJIT(params));
+        ext.executeJITSpotSwap(params, sig);
     }
 
     function test_JITSpot_NativeInput_InsufficientValueReverts() public {
@@ -369,8 +389,9 @@ contract EswapJITSpotTest is Test {
         });
 
         vm.deal(swapper, 10 ether);
+        bytes memory sig = _signJIT(params); // before the one-shot prank
         vm.prank(swapper);
         vm.expectRevert(EswapRouterExt.NativeInsufficient.selector);
-        ext.executeJITSpotSwap{value: 1 ether}(params, _signJIT(params));
+        ext.executeJITSpotSwap{value: 1 ether}(params, sig);
     }
 }

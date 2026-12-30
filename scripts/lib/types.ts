@@ -48,6 +48,9 @@ export interface FillParams {
 export const KIND_SELL = "0xf3b277728b3fee749481eb3e0b3b48980dbbab78658fc419025cb16eee346775" as const;
 export const KIND_BUY = "0x6ed88e868af0a1983e3886d5f3e95a2fafbd6c3450bc229e27342283dc429ccc" as const;
 export const BALANCE_ERC20 = "0x5a28e9363bb942b639270062aa6bb295f434bcdfc42c97267bf003f272060dc9" as const;
+/** Legacy zero receiver (GPv2 "same as owner" convention). NOTE: Eswap's CoW
+ *  settlement is venue-bound ([X-09]) and requires `receiver` to be the
+ *  `EswapCoWSettlement` address, so order builders must not use this value. */
 export const RECEIVER_SAME_AS_OWNER = "0x0000000000000000000000000000000000000000" as const;
 
 /**

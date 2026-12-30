@@ -15,6 +15,8 @@ import {EswapHookDeployLib} from "./EswapHookDeployLib.sol";
 contract EswapSettlementTest is BaseV4Test {
     using PoolIdLibrary for PoolKey;
 
+    uint256 internal constant TRADER_PK = 0xA11CE;
+
     EswapRouter public router;
     EswapSettlement public settlement;
     PoolKey public standardPoolKey;
@@ -30,7 +32,11 @@ contract EswapSettlementTest is BaseV4Test {
 
         address hookAddress = address(uint160((1 << 159) | (1 << 158) | (1 << 153) | (1 << 152) | (1 << 148)));
         (address _hookLogic, address _hookLogic2) = EswapHookDeployLib.deployLogic(address(manager), address(priceFeed));
-        deployCodeTo("EswapMarginHook.sol:EswapMarginHook", abi.encode(manager, priceFeed, _hookLogic, _hookLogic2, address(this)), hookAddress);
+        deployCodeTo(
+            "EswapMarginHook.sol:EswapMarginHook",
+            abi.encode(manager, priceFeed, _hookLogic, _hookLogic2, address(this)),
+            hookAddress
+        );
         hook = EswapMarginHook(payable(hookAddress));
 
         router = new EswapRouter(manager);
@@ -56,11 +62,9 @@ contract EswapSettlementTest is BaseV4Test {
 
         settlement = new EswapSettlement(router);
         router.setSolverWhitelist(address(settlement), true);
-        // [AUDIT N-05] `fill` credits the order recipient, not the margin
-        // funder, so the settler must be on the settlement whitelist too.
         router.setSettlementWhitelist(address(settlement), true);
 
-        trader = makeAddr("trader");
+        trader = vm.addr(TRADER_PK);
         filler = makeAddr("filler");
 
         token0.mint(filler, 100 ether);
@@ -69,9 +73,13 @@ contract EswapSettlementTest is BaseV4Test {
 
         vm.startPrank(filler);
         token0.approve(address(settlement), type(uint256).max);
+        token0.approve(address(router), type(uint256).max);
         vm.stopPrank();
     }
 
+    // ─── helpers ─────────────────────────────────────────────────────────────
+
+    /// @dev Origin payload. Mirrors what the user signs on the origin chain.
     function _originData(uint256 margin, uint256 minAmountOut) internal view returns (bytes memory) {
         return _originDataFor(margin, minAmountOut, trader);
     }
@@ -87,271 +95,176 @@ contract EswapSettlementTest is BaseV4Test {
         );
     }
 
-    function test_Fill_OpensPosition() public {
-        bytes32 orderId = keccak256("test-order-1");
-
-        vm.prank(filler);
-        settlement.fill(orderId, _originData(10 ether, 0), "");
-
-        // [FIX H-4] The position must be credited to the RECIPIENT (trader),
-        // never to the settlement contract.
-        (, uint256 collateral,,,,,,,) = hook.positions(key.toId(), trader);
-        assertGt(collateral, 0, "position not opened under recipient");
-        assertEq(settlement.filledRecipient(orderId), trader, "order must record the recipient");
+    /// @dev Recipient's FillConsent over (orderId, originData, deadline), packed as
+    ///      the settlement's `fillerData`.
+    function _fillerData(EswapSettlement s, uint256 pk, bytes32 orderId, bytes memory originData, uint256 deadline)
+        internal
+        returns (bytes memory)
+    {
+        bytes32 structHash =
+            keccak256(abi.encode(s.FILL_CONSENT_TYPEHASH(), orderId, keccak256(originData), deadline));
+        bytes32 digest = keccak256(abi.encodePacked("\x19\x01", s.DOMAIN_SEPARATOR(), structHash));
+        (uint8 v, bytes32 r, bytes32 sv) = vm.sign(pk, digest);
+        return abi.encode(deadline, abi.encodePacked(r, sv, v));
     }
 
-    function test_Fill_EmitsEvent() public {
-        bytes32 orderId = keccak256("test-order-2");
-
-        vm.expectEmit(true, true, true, true);
-        emit EswapSettlement.PositionFilled(orderId, trader, address(token0), 10 ether);
-
-        vm.prank(filler);
-        settlement.fill(orderId, _originData(10 ether, 0), "");
-    }
-
-    function test_Fill_LowLeverage() public {
-        bytes32 orderId = keccak256("test-order-3");
-
-        vm.prank(filler);
-        settlement.fill(orderId, _originData(10 ether, 0), "");
-
-        (, uint256 collateral,,,,,,,) = hook.positions(key.toId(), trader);
-        assertGt(collateral, 0, "position not opened");
-    }
-
-    function test_Fill_SettlementWhitelisted_FundsBorrowFromOwnEscrow() public {
-        // A settlement that is NOT on the solver whitelist is still authorised by
-        // its own borrow escrow: fill() deposits the bridged borrow leg into
-        // erc20BorrowEscrow[settlement] before the router call, so the router's
-        // solver check passes and the borrow is drawn from that escrow (no
-        // per-address solver entry needed). [AUDIT N-05] It DOES need the
-        // settlement whitelist entry because it credits `trader`, not itself.
-        EswapSettlement unlisted = new EswapSettlement(router);
-        assertFalse(router.registeredSolvers(address(unlisted)), "fresh settler must start unregistered");
-        router.setSettlementWhitelist(address(unlisted), true);
-
-        token0.mint(filler, 10 ether);
-        vm.startPrank(filler);
-        token0.approve(address(unlisted), type(uint256).max);
-        unlisted.fill(keccak256("unlisted-order"), _originData(10 ether, 0), "");
-        vm.stopPrank();
-
-        (, uint256 collateral,,,,,,,) = hook.positions(key.toId(), trader);
-        assertGt(collateral, 0, "position must open via the settler's own escrow");
-        assertEq(router.erc20BorrowEscrow(address(unlisted), address(token0)), 0, "borrow escrow fully consumed");
-    }
-
-    /// @dev [AUDIT N-05] A settler that is neither the margin funder nor on the
-    ///      settlement whitelist cannot credit an arbitrary trader.
-    ///
-    ///      NOTE (F-10): the live deployed router still has the weaker guard; this
-    ///      asserts the fixed source behaviour and will pass after router redeploy.
-    function test_Fill_UnwhitelistedSettlement_Reverts() public {
-        EswapSettlement unlisted = new EswapSettlement(router);
-        assertFalse(router.settlementWhitelist(address(unlisted)), "fresh settler must start unwhitelisted");
-
-        token0.mint(filler, 10 ether);
-        vm.startPrank(filler);
-        token0.approve(address(unlisted), type(uint256).max);
-        vm.expectRevert(EswapRouter.ExecutorUnauthorized.selector);
-        unlisted.fill(keccak256("unwhitelisted-order"), _originData(10 ether, 0), "");
+    /// @dev Filler pre-funds its own borrow escrow on the router (X-03 model).
+    function _bond(address who, uint256 amount) internal {
+        token0.mint(who, amount);
+        vm.startPrank(who);
+        token0.approve(address(router), type(uint256).max);
+        router.depositBorrowEscrow(address(token0), amount);
         vm.stopPrank();
     }
 
-    function test_RescueToken() public {
-        token0.mint(address(settlement), 5 ether);
-
-        address recipient = makeAddr("recipient");
-        settlement.rescueToken(address(token0), recipient, 5 ether);
-
-        assertEq(token0.balanceOf(recipient), 5 ether, "rescue amount mismatch");
+    function _fill(bytes32 orderId, uint256 minAmountOut) internal {
+        bytes memory originData = _originData(10 ether, minAmountOut);
+        bytes memory fd = _fillerData(settlement, TRADER_PK, orderId, originData, block.timestamp + 1 hours);
+        vm.prank(filler);
+        settlement.fill(orderId, originData, fd);
     }
 
-    function test_RescueToken_OnlyOwner() public {
-        vm.prank(makeAddr("stranger"));
-        vm.expectRevert(abi.encodeWithSignature("OwnableUnauthorizedAccount(address)", makeAddr("stranger")));
-        settlement.rescueToken(address(token0), makeAddr("recipient"), 5 ether);
+    // ─── X-01: origin binding ────────────────────────────────────────────────
+
+    function test_Fill_OpensPosition_RecordsFillerAsSolver() public {
+        _bond(filler, 40 ether);
+        bytes32 orderId = keccak256("order-1");
+        _fill(orderId, 0);
+
+        (, uint256 collateral,,,,,,,) = hook.positions(key.toId(), trader);
+        assertGt(collateral, 0, "position credited to recipient");
+        assertEq(settlement.filledRecipient(orderId), trader);
+        assertEq(settlement.orderFiller(orderId), filler);
+        // X-03: the FILLER is the solver, not the settlement.
+        assertEq(hook.positionSolver(key.toId(), trader), filler, "filler must be the position solver");
     }
 
-    /// @dev [FIX H-3] The settlement no longer hardcodes minAmountOut:0 — the
-    ///      floor is forwarded from originData and enforced inside the router's
-    ///      swap, so a sandwiched fill backs out atomically (no position).
-    function test_Fill_SlippageRevertsAboveOutput() public {
-        bytes32 orderId = keccak256("test-order-slippage");
+    /// @dev X-01 PoC: a filler who alters minAmountOut (user signed 49) to 0 is
+    ///      rejected, because the recipient's consent covers the exact originData.
+    function test_X01_FillerCannotLowerSignedSlippageFloor() public {
+        _bond(filler, 40 ether);
+        bytes32 orderId = keccak256("order-x01");
+        bytes memory signedData = _originData(10 ether, 49 ether);
+        bytes memory fd = _fillerData(settlement, TRADER_PK, orderId, signedData, block.timestamp + 1 hours);
 
-        // margin 10 ether, 5x → notional 50 ether → mock fill output = 48 ether.
+        bytes memory tamperedData = _originData(10 ether, 0);
+        vm.prank(filler);
+        vm.expectRevert(EswapSettlement.InvalidFillConsent.selector);
+        settlement.fill(orderId, tamperedData, fd);
+    }
+
+    /// @dev X-01: a filler cannot redirect the position to a different recipient.
+    function test_X01_FillerCannotRedirectRecipient() public {
+        _bond(filler, 40 ether);
+        bytes32 orderId = keccak256("order-x01-recipient");
+        bytes memory signedData = _originData(10 ether, 0);
+        bytes memory fd = _fillerData(settlement, TRADER_PK, orderId, signedData, block.timestamp + 1 hours);
+
+        bytes memory redirected = _originDataFor(10 ether, 0, makeAddr("attacker"));
+        vm.prank(filler);
+        vm.expectRevert(EswapSettlement.InvalidFillConsent.selector);
+        settlement.fill(orderId, redirected, fd);
+    }
+
+    /// @dev X-01: a consent signed by anyone other than the recipient is rejected.
+    function test_X01_ConsentMustBeSignedByRecipient() public {
+        _bond(filler, 40 ether);
+        bytes32 orderId = keccak256("order-x01-signer");
+        bytes memory originData = _originData(10 ether, 0);
+        bytes memory fd = _fillerData(settlement, 0xBAD, orderId, originData, block.timestamp + 1 hours);
+
+        vm.prank(filler);
+        vm.expectRevert(EswapSettlement.InvalidFillConsent.selector);
+        settlement.fill(orderId, originData, fd);
+    }
+
+    function test_X01_ExpiredConsentReverts() public {
+        _bond(filler, 40 ether);
+        bytes32 orderId = keccak256("order-expired");
+        bytes memory originData = _originData(10 ether, 0);
+        uint256 deadline = block.timestamp + 1 hours;
+        bytes memory fd = _fillerData(settlement, TRADER_PK, orderId, originData, deadline);
+
+        vm.warp(deadline + 1);
+        vm.prank(filler);
+        vm.expectRevert(EswapSettlement.FillConsentExpired.selector);
+        settlement.fill(orderId, originData, fd);
+    }
+
+    function test_Fill_ReplayReverts() public {
+        _bond(filler, 80 ether);
+        bytes32 orderId = keccak256("order-replay");
+        _fill(orderId, 0);
+
+        bytes memory originData = _originData(10 ether, 0);
+        bytes memory fd = _fillerData(settlement, TRADER_PK, orderId, originData, block.timestamp + 1 hours);
+        vm.prank(filler);
+        vm.expectRevert(EswapSettlement.OrderAlreadyFilled.selector);
+        settlement.fill(orderId, originData, fd);
+    }
+
+    function test_Fill_SlippageRevertsAboveSignedFloor() public {
+        _bond(filler, 40 ether);
+        // margin 10, 5x -> notional 50, mock output 48, signed floor 49.
+        bytes32 orderId = keccak256("order-slippage");
+        bytes memory originData = _originData(10 ether, 49 ether);
+        bytes memory fd = _fillerData(settlement, TRADER_PK, orderId, originData, block.timestamp + 1 hours);
         vm.expectRevert(abi.encodeWithSelector(EswapRouter.SwapOutputBelowMinimum.selector, 48 ether, 49 ether));
         vm.prank(filler);
-        settlement.fill(orderId, _originData(10 ether, 49 ether), "");
-
-        (address posTrader,,,,,,,,) = hook.positions(key.toId(), address(settlement));
-        assertEq(posTrader, address(0), "no position after slippage revert");
+        settlement.fill(orderId, originData, fd);
     }
 
-    /// @dev [FIX H-4] The recipient owns the position after fill; closing it pays
-    ///      the net proceeds STRAIGHT to the recipient (the settlement never
-    ///      holds the position or its proceeds).
-    function test_Close_RecipientReceivesProceedsDirectly() public {
-        bytes32 orderId = keccak256("test-order-close");
+    // ─── X-03: filler-as-solver settlement ───────────────────────────────────
 
-        uint256 traderBalBefore = token1.balanceOf(trader);
-
+    function test_Fill_WithoutBondReverts() public {
+        bytes32 orderId = keccak256("order-unbonded");
+        bytes memory originData = _originData(10 ether, 0);
+        bytes memory fd = _fillerData(settlement, TRADER_PK, orderId, originData, block.timestamp + 1 hours);
+        vm.expectRevert(EswapRouter.SolverNotAuthorized.selector);
         vm.prank(filler);
-        settlement.fill(orderId, _originData(10 ether, 0), "");
-
-        (, uint256 collateralForTrader,,,,,,,) = hook.positions(key.toId(), trader);
-        assertGt(collateralForTrader, 0, "recipient must own the position");
-
-        // The recipient closes their own position direct via the router (C-1 rule).
-        vm.prank(trader);
-        router.closePosition(address(hook), key, trader, address(settlement), 0);
-
-        (, uint256 collateralAfter,,,,,,,) = hook.positions(key.toId(), trader);
-        assertEq(collateralAfter, 0, "position must be closed");
-
-        // Close unwinds token1 collateral back into the DEBT currency (token0),
-        // repays the solver, and pays the net remainder to the recipient direct.
-        assertGt(token0.balanceOf(trader), 0, "recipient must receive close proceeds directly");
-        // The settlement only re-holds its SOLVER REPAYMENT (40 ether borrow
-        // principal) — zero trader remainder is captured by it.
-        assertEq(token0.balanceOf(address(settlement)), 40 ether, "settlement must hold only the borrow repayment");
+        settlement.fill(orderId, originData, fd);
     }
 
-    /// @dev [AUDIT CRIT-ACT-02] The filler that bridged the notional is the
-    ///      position's solver, so a close returns the borrow principal HERE.
-    ///      It must be reclaimable by that filler alone, with no owner action.
-    function test_ClaimRepayment_FillerRecoversBorrowPrincipal() public {
-        bytes32 orderId = keccak256("test-order-claim");
-
-        vm.prank(filler);
-        settlement.fill(orderId, _originData(10 ether, 0), "");
-
-        vm.prank(trader);
-        router.closePosition(address(hook), key, trader, address(settlement), 0);
-
-        uint256 held = token0.balanceOf(address(settlement));
-        assertEq(held, 40 ether, "settlement holds the borrow repayment");
-        assertEq(settlement.fillerPrincipal(orderId), 40 ether, "principal recorded for the filler");
-
+    /// @dev X-03 PoC: principal returns straight to the filler and the settlement
+    ///      keeps nothing. Before the fix the settlement held the repayment and
+    ///      exposed it to pro-rata claims and owner rescue.
+    function test_X03_CloseReturnsPrincipalDirectlyToFiller() public {
+        _bond(filler, 40 ether);
+        bytes32 orderId = keccak256("order-close");
         uint256 fillerBefore = token0.balanceOf(filler);
-        vm.prank(filler);
-        uint256 claimed = settlement.claimRepayment(orderId);
-
-        assertEq(claimed, 40 ether, "full principal claimed");
-        assertEq(token0.balanceOf(filler), fillerBefore + 40 ether, "filler made whole");
-        assertEq(token0.balanceOf(address(settlement)), 0, "nothing stranded");
-
-        // Replay / double-claim is impossible.
-        vm.prank(filler);
-        vm.expectRevert(EswapSettlement.NothingToClaim.selector);
-        settlement.claimRepayment(orderId);
-    }
-
-    /// @dev A third party must never be able to redirect a filler's repayment.
-    function test_ClaimRepayment_OnlyFiller() public {
-        bytes32 orderId = keccak256("test-order-claim-auth");
-
-        vm.prank(filler);
-        settlement.fill(orderId, _originData(10 ether, 0), "");
+        _fill(orderId, 0);
 
         vm.prank(trader);
-        router.closePosition(address(hook), key, trader, address(settlement), 0);
+        router.closePosition(address(hook), key, trader, address(0), 0);
 
-        vm.prank(trader);
-        vm.expectRevert(EswapSettlement.NotFiller.selector);
-        settlement.claimRepayment(orderId);
+        assertEq(token0.balanceOf(address(settlement)), 0, "settlement must hold no repayment");
+        // filler paid 10 margin via the settlement and gets the 40 principal back.
+        assertEq(token0.balanceOf(filler), fillerBefore + 30 ether, "principal returned to the filler");
     }
 
-    /// @dev [AUDIT NEW-CRIT-01] A filler whose position is still OPEN must not be
-    ///      able to claim: its principal has not been returned yet, so any payout
-    ///      would spend the repayment that another (already closed) order parked
-    ///      in this settlement.
-    function test_ClaimRepayment_RevertsWhilePositionOpen() public {
-        bytes32 orderId = keccak256("test-order-still-open");
-
-        vm.prank(filler);
-        settlement.fill(orderId, _originData(10 ether, 0), "");
-
-        // Position is live: the hook still records this settlement as its solver.
-        assertEq(hook.positionSolver(key.toId(), trader), address(settlement), "position must be open");
-
-        vm.prank(filler);
-        vm.expectRevert(EswapSettlement.PositionStillOpen.selector);
-        settlement.claimRepayment(orderId);
+    function test_X03_SettlementHoldsNoBalanceAfterFill() public {
+        _bond(filler, 40 ether);
+        _fill(keccak256("order-nobalance"), 0);
+        assertEq(token0.balanceOf(address(settlement)), 0, "no residual margin or borrow");
+        assertEq(router.erc20BorrowEscrow(filler, address(token0)), 0, "escrow consumed");
     }
 
-    /// @dev [AUDIT NEW-CRIT-01] Cross-order theft: filler B (position open) must
-    ///      not be able to spend filler A's already-returned repayment.
-    function test_ClaimRepayment_CannotDrainAnotherOrdersRepayment() public {
-        bytes32 orderA = keccak256("order-a");
-        bytes32 orderB = keccak256("order-b");
-        address traderB = makeAddr("traderB");
+    function test_RescueToken_OwnerOnly() public {
+        token0.mint(address(settlement), 5 ether);
+        address recipient = makeAddr("recipient");
+        settlement.rescueToken(address(token0), recipient, 5 ether);
+        assertEq(token0.balanceOf(recipient), 5 ether);
 
-        // A fills and its trader closes: A's repayment now sits in the settlement.
-        vm.prank(filler);
-        settlement.fill(orderA, _originData(10 ether, 0), "");
-        vm.prank(trader);
-        router.closePosition(address(hook), key, trader, address(settlement), 0);
-        assertEq(token0.balanceOf(address(settlement)), 40 ether, "A's repayment parked");
-
-        // B fills for a DIFFERENT trader, and B's position stays OPEN.
-        address fillerB = makeAddr("fillerB");
-        token0.mint(fillerB, 50 ether);
-        vm.prank(fillerB);
-        token0.approve(address(settlement), type(uint256).max);
-        vm.prank(fillerB);
-        settlement.fill(orderB, _originDataFor(10 ether, 0, traderB), "");
-
-        // B cannot touch A's money while its own position is live.
-        vm.prank(fillerB);
-        vm.expectRevert(EswapSettlement.PositionStillOpen.selector);
-        settlement.claimRepayment(orderB);
-        assertEq(token0.balanceOf(address(settlement)), 40 ether, "A's repayment untouched");
-
-        // A still gets paid in full.
-        uint256 before = token0.balanceOf(filler);
-        vm.prank(filler);
-        assertEq(settlement.claimRepayment(orderA), 40 ether);
-        assertEq(token0.balanceOf(filler), before + 40 ether, "A made whole");
+        address stranger = makeAddr("stranger");
+        vm.expectRevert(abi.encodeWithSignature("OwnableUnauthorizedAccount(address)", stranger));
+        vm.prank(stranger);
+        settlement.rescueToken(address(token0), recipient, 0);
     }
 
-    /// @dev [LIVENESS] A trader who reopens the same pool must not lock an earlier
-    ///      order's repayment: that order's position has closed, so its claim is
-    ///      allowed. The genuinely open order keeps its own gate.
-    function test_ClaimRepayment_ReopenDoesNotBlockEarlierClaim() public {
-        bytes32 orderA = keccak256("order-a-reopen");
-        bytes32 orderB = keccak256("order-b-reopen");
+    // ─── guards ──────────────────────────────────────────────────────────────
 
-        vm.prank(filler);
-        settlement.fill(orderA, _originData(10 ether, 0), "");
-        vm.prank(trader);
-        router.closePosition(address(hook), key, trader, address(settlement), 0);
-        assertEq(token0.balanceOf(address(settlement)), 40 ether, "A repayment parked");
-
-        // The same trader reopens the same pool through a second order.
-        vm.prank(filler);
-        settlement.fill(orderB, _originData(10 ether, 0), "");
-
-        vm.prank(filler);
-        assertEq(settlement.claimRepayment(orderA), 40 ether, "A claim not blocked by the reopen");
-
-        vm.prank(filler);
-        vm.expectRevert(EswapSettlement.PositionStillOpen.selector);
-        settlement.claimRepayment(orderB);
-    }
-
-    /// @dev [INSURANCE POLICY] Coverage defaults to full (10000 bps) and is owner-tunable.
-    function test_InsuranceCoverageBps_DefaultsToFullAndIsOwnerAdjustable() public {
-        assertEq(hook.insuranceCoverageBps(), 10_000, "full coverage by default");
-        hook.setInsuranceCoverageBps(5_000);
-        assertEq(hook.insuranceCoverageBps(), 5_000, "lowered by owner");
-        vm.expectRevert(EswapMarginHook.BpsTooHigh.selector);
-        hook.setInsuranceCoverageBps(10_001);
-    }
-
-    /// @dev [AUDIT S12-12] `fill` rejects `recipient == address(this)` and
-    ///      out-of-range leverage before any token pull or approval math runs.
+    /// @dev [S12-12] recipient == settlement and out-of-range leverage revert before
+    ///      any pull or consent check.
     function test_Fill_RejectsSelfRecipientAndBadLeverage() public {
         vm.prank(filler);
         vm.expectRevert(EswapSettlement.ZeroAddress.selector);
@@ -372,5 +285,21 @@ contract EswapSettlementTest is BaseV4Test {
         vm.prank(filler);
         vm.expectRevert(EswapSettlement.InvalidLeverage.selector);
         settlement.fill(keccak256("bad-lev-21"), badLev21, "");
+    }
+
+    /// @dev A settlement that is not on the settlement whitelist cannot credit a
+    ///      trader (N-05), even with a valid recipient consent.
+    function test_Fill_UnwhitelistedSettlement_Reverts() public {
+        EswapSettlement unlisted = new EswapSettlement(router);
+        _bond(filler, 40 ether);
+        bytes32 orderId = keccak256("unwhitelisted-order");
+        bytes memory originData = _originData(10 ether, 0);
+        bytes memory fd = _fillerData(unlisted, TRADER_PK, orderId, originData, block.timestamp + 1 hours);
+
+        vm.startPrank(filler);
+        token0.approve(address(unlisted), type(uint256).max);
+        vm.expectRevert(EswapRouter.ExecutorUnauthorized.selector);
+        unlisted.fill(orderId, originData, fd);
+        vm.stopPrank();
     }
 }

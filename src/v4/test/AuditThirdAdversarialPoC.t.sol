@@ -87,9 +87,9 @@ contract AuditThirdAdversarialPoC is BaseV4Test {
         token1.mint(address(hook), 10_000 ether);
     }
 
-    // ─────────────────────────────────────────────────────────────────────────
-    // PoC 1 — third-party forced open is now blocked (F-02)
-    // ─────────────────────────────────────────────────────────────────────────
+    // -------------------------------------------------------------------------
+    // PoC 1 - third-party forced open is now blocked (F-02)
+    // -------------------------------------------------------------------------
 
     function test_PoC_Adapter_ThirdPartyForcedOpen_Blocked() public {
         address victim = makeAddr("victim");
@@ -118,16 +118,23 @@ contract AuditThirdAdversarialPoC is BaseV4Test {
         adapter.setExecutorApproval(attacker, true);
         token0.mint(address(hook), 10_000 ether);
         token1.mint(address(hook), 10_000 ether);
+        // Third-party draw (victim != solver) requires bonded escrow under the
+        // current router consent model.
+        vm.startPrank(solver);
+        router.depositBorrowEscrow(address(token0), 40 ether);
+        vm.stopPrank();
         manager.setNextSwapDelta(-int128(int256(margin * leverage)), 47 ether);
         vm.prank(attacker);
         adapter.exactInputSingleWithLeverage(address(token0), address(token1), 3000, leverage, margin, 0, victim);
-        (posTrader,,,,,,, ,) = hook.positions(key.toId(), victim);
+        (posTrader,,,,,,,,) = hook.positions(key.toId(), victim);
         assertEq(posTrader, victim, "position opens only after approval");
     }
 
-    // ─────────────────────────────────────────────────────────────────────────
-    // PoC 2 — settlement repayment is now pro-rata (F-04)
-    // ─────────────────────────────────────────────────────────────────────────
+    // -------------------------------------------------------------------------
+    // X-03 (new model): settlement holds no pooled repayment; filler is solver.
+    // Replaces the old pro-rata/claim-repayment PoCs which targeted the removed
+    // pooled-claim design.
+    // -------------------------------------------------------------------------
 
     function _originDataFor(uint256 margin, uint8 leverage, address recipient) internal view returns (bytes memory) {
         return abi.encode(
@@ -142,15 +149,45 @@ contract AuditThirdAdversarialPoC is BaseV4Test {
         );
     }
 
-    function _fill(bytes32 orderId, address filler, address recipient) internal {
-        token0.mint(filler, 1_000 ether);
-        vm.startPrank(filler);
-        token0.approve(address(settlement), type(uint256).max);
-        settlement.fill(orderId, _originDataFor(10 ether, 5, recipient), "");
+    function _consent(
+        EswapSettlement s,
+        uint256 recipientPk,
+        bytes32 orderId,
+        bytes memory originData,
+        uint256 deadline
+    ) internal returns (bytes memory) {
+        bytes32 structHash =
+            keccak256(abi.encode(s.FILL_CONSENT_TYPEHASH(), orderId, keccak256(originData), deadline));
+        bytes32 digest = keccak256(abi.encodePacked("\x19\x01", s.DOMAIN_SEPARATOR(), structHash));
+        (uint8 v, bytes32 r, bytes32 sv) = vm.sign(recipientPk, digest);
+        return abi.encode(deadline, abi.encodePacked(r, sv, v));
+    }
+
+    function _bond(address who, uint256 amount) internal {
+        token0.mint(who, amount);
+        vm.startPrank(who);
+        token0.approve(address(router), type(uint256).max);
+        router.depositBorrowEscrow(address(token0), amount);
         vm.stopPrank();
     }
 
-    function test_PoC_Settlement_ProRataRepayment() public {
+    function _fill(bytes32 orderId, address filler, uint256 recipientPk, address recipient) internal {
+        _bond(filler, 40 ether);
+        bytes memory originData = _originDataFor(10 ether, 5, recipient);
+        bytes memory fd = _consent(settlement, recipientPk, orderId, originData, block.timestamp + 1 hours);
+        token0.mint(filler, 10 ether); // margin
+        vm.startPrank(filler);
+        token0.approve(address(settlement), type(uint256).max);
+        settlement.fill(orderId, originData, fd);
+        vm.stopPrank();
+    }
+
+    /// @dev X-03 PoC: each filler is the recorded solver and receives its own
+    ///      principal directly on close. A shortfall on one position does NOT
+    ///      touch the other filler and the settlement never holds a pooled balance.
+    function test_PoC_Settlement_FillerIsolation_NoPooledClaim() public {
+        (address aliceRecipient, uint256 alicePk) = makeAddrAndKey("aliceRecipient");
+        (address malloryRecipient, uint256 malloryPk) = makeAddrAndKey("malloryRecipient");
         address alice = makeAddr("alice");
         address mallory = makeAddr("mallory");
 
@@ -158,170 +195,60 @@ contract AuditThirdAdversarialPoC is BaseV4Test {
         bytes32 malloryOrder = keccak256("mallory-order");
 
         manager.setNextSwapDelta(-50 ether, 48 ether);
-        _fill(aliceOrder, alice, makeAddr("aliceRecipient"));
+        _fill(aliceOrder, alice, alicePk, aliceRecipient);
         manager.setNextSwapDelta(-50 ether, 48 ether);
-        _fill(malloryOrder, mallory, makeAddr("malloryRecipient"));
+        _fill(malloryOrder, mallory, malloryPk, malloryRecipient);
 
-        assertEq(settlement.fillerPrincipal(aliceOrder), 40 ether, "alice principal recorded");
-        assertEq(settlement.fillerPrincipal(malloryOrder), 40 ether, "mallory principal recorded");
+        // Filler is the solver (not the settlement) and recipient owns the position.
+        assertEq(settlement.orderFiller(aliceOrder), alice);
+        assertEq(settlement.orderFiller(malloryOrder), mallory);
+        assertEq(settlement.filledRecipient(aliceOrder), aliceRecipient);
+        assertEq(hook.positionSolver(key.toId(), aliceRecipient), alice, "alice filler is solver");
+        assertEq(hook.positionSolver(key.toId(), malloryRecipient), mallory, "mallory filler is solver");
+        assertEq(token0.balanceOf(address(settlement)), 0, "settlement holds nothing after fills");
 
-        address aliceRecipient = settlement.orderRecipient(aliceOrder);
-        address malloryRecipient = settlement.orderRecipient(malloryOrder);
+        uint256 aliceBefore = token0.balanceOf(alice);
+        uint256 malloryBefore = token0.balanceOf(mallory);
 
+        // Alice closes healthy: full principal (40) returned to Alice filler.
         manager.setNextSwapDelta(48 ether, -47952000000000000000);
         vm.prank(aliceRecipient);
-        router.closePosition(address(hook), key, aliceRecipient, address(settlement), 0);
+        router.closePosition(address(hook), key, aliceRecipient, address(0), 0);
 
+        // Mallory closes short: only 15 returned to Mallory filler (shortfall borne by filler).
         manager.setNextSwapDelta(15 ether, -47952000000000000000);
         vm.prank(malloryRecipient);
-        router.closePosition(address(hook), key, malloryRecipient, address(settlement), 0);
+        router.closePosition(address(hook), key, malloryRecipient, address(0), 0);
 
-        uint256 parked = token0.balanceOf(address(settlement));
-        assertEq(parked, 55 ether, "settlement holds 40 (alice) + 15 (mallory)");
-
-        // Pro-rata entitlement is a share of the RECEIPTS this settlement has
-        // ever taken in for the token (55), not of whatever balance is left, so
-        // the split cannot depend on who claims first. Only CLOSED orders form
-        // the denominator: an open order's capital sits in a live position and
-        // is not in this balance.
-        vm.prank(mallory);
-        uint256 malloryGot = settlement.claimRepayment(malloryOrder);
-        assertEq(malloryGot, 27.5 ether, "mallory pro-rata share");
-
-        vm.prank(alice);
-        uint256 aliceGot = settlement.claimRepayment(aliceOrder);
-        assertEq(aliceGot, 27.5 ether, "alice pro-rata share (claim order must not matter)");
-
-        assertEq(token0.balanceOf(address(settlement)), 0, "settlement drained");
-        assertEq(malloryGot + aliceGot, parked, "nothing created, nothing stranded");
-
-        // The 12.5 ether shortfall on each order is not "forgotten": principal is
-        // kept, and the paid part is tracked so it can never be claimed twice.
-        assertEq(settlement.fillerPrincipal(malloryOrder), 40 ether, "principal retained");
-        assertEq(settlement.fillerClaimed(malloryOrder), 27.5 ether, "paid part tracked");
-        vm.prank(mallory);
-        vm.expectRevert(EswapSettlement.NothingToClaim.selector);
-        settlement.claimRepayment(malloryOrder);
+        assertEq(token0.balanceOf(alice) - aliceBefore, 40 ether, "alice gets her own principal");
+        assertEq(token0.balanceOf(mallory) - malloryBefore, 15 ether, "mallory bears own shortfall");
+        // No pooled balance, no cross-contamination, nothing to rescue/claim.
+        assertEq(token0.balanceOf(address(settlement)), 0, "settlement never pools repayments");
     }
 
-    /// @dev The same shortfall with the claims made in the OPPOSITE order yields
-    ///      the identical split, proving the entitlement is a share of receipts
-    ///      rather than of the shrinking balance.
-    function test_PoC_Settlement_ProRataRepayment_ReverseClaimOrder() public {
-        address alice = makeAddr("alice");
-        address mallory = makeAddr("mallory");
+    /// @dev X-01 PoC (settlement surface): a filler cannot replay a consent with a
+    ///      tampered minAmountOut, so origin-data binding holds at the fill boundary.
+    function test_PoC_Settlement_FillBindsOriginData() public {
+        (address recipient, uint256 pk) = makeAddrAndKey("boundRecipient");
+        address alice = makeAddr("aliceBinder");
+        _bond(alice, 40 ether);
+        bytes32 orderId = keccak256("bound-order");
+        bytes memory signedData = _originDataFor(10 ether, 5, recipient);
+        // Sign consent over minAmountOut=0 but attempt to claim it authorized a
+        // different payload by swapping the originData (different recipient) at fill time.
+        bytes memory fd = _consent(settlement, pk, orderId, signedData, block.timestamp + 1 hours);
+        bytes memory tampered = _originDataFor(10 ether, 5, makeAddr("redirected"));
 
-        bytes32 aliceOrder = keccak256("alice-order-r");
-        bytes32 malloryOrder = keccak256("mallory-order-r");
-
-        manager.setNextSwapDelta(-50 ether, 48 ether);
-        _fill(aliceOrder, alice, makeAddr("aliceRecipientR"));
-        manager.setNextSwapDelta(-50 ether, 48 ether);
-        _fill(malloryOrder, mallory, makeAddr("malloryRecipientR"));
-
-        address aliceRecipient = settlement.orderRecipient(aliceOrder);
-        address malloryRecipient = settlement.orderRecipient(malloryOrder);
-
-        manager.setNextSwapDelta(48 ether, -47952000000000000000);
-        vm.prank(aliceRecipient);
-        router.closePosition(address(hook), key, aliceRecipient, address(settlement), 0);
-
-        manager.setNextSwapDelta(15 ether, -47952000000000000000);
-        vm.prank(malloryRecipient);
-        router.closePosition(address(hook), key, malloryRecipient, address(settlement), 0);
-
-        assertEq(token0.balanceOf(address(settlement)), 55 ether, "settlement holds 55");
-
-        vm.prank(alice);
-        assertEq(settlement.claimRepayment(aliceOrder), 27.5 ether, "alice first: pro-rata share");
-        vm.prank(mallory);
-        assertEq(settlement.claimRepayment(malloryOrder), 27.5 ether, "mallory second: pro-rata share");
-        assertEq(token0.balanceOf(address(settlement)), 0, "settlement drained");
-    }
-
-    /// @dev [AUDIT S12-01] Regression: the closed-order denominator is monotonic,
-    ///      so a filler cannot re-claim and ratchet its entitlement up. With the
-    ///      old shrinking denominator the second call would have paid the remainder
-    ///      of mallory's principal out of alice's share.
-    function test_PoC_Settlement_RepeatedClaim_NoRatchet() public {
-        address alice = makeAddr("alice-ratchet");
-        address mallory = makeAddr("mallory-ratchet");
-
-        bytes32 aliceOrder = keccak256("alice-order-ratchet");
-        bytes32 malloryOrder = keccak256("mallory-order-ratchet");
-
-        manager.setNextSwapDelta(-50 ether, 48 ether);
-        _fill(aliceOrder, alice, makeAddr("aliceRecipientRatchet"));
-        manager.setNextSwapDelta(-50 ether, 48 ether);
-        _fill(malloryOrder, mallory, makeAddr("malloryRecipientRatchet"));
-
-        address aliceRecipient = settlement.orderRecipient(aliceOrder);
-        address malloryRecipient = settlement.orderRecipient(malloryOrder);
-
-        manager.setNextSwapDelta(48 ether, -47952000000000000000);
-        vm.prank(aliceRecipient);
-        router.closePosition(address(hook), key, aliceRecipient, address(settlement), 0);
-
-        manager.setNextSwapDelta(15 ether, -47952000000000000000);
-        vm.prank(malloryRecipient);
-        router.closePosition(address(hook), key, malloryRecipient, address(settlement), 0);
-
-        assertEq(token0.balanceOf(address(settlement)), 55 ether, "short receipts parked");
-        // D = 80 (both closed), receipts = 55 -> each order's FIXED share is 27.5.
-        vm.prank(mallory);
-        assertEq(settlement.claimRepayment(malloryOrder), 27.5 ether, "first claim");
-        // The denominator must not shrink under the claimant: no ratchet.
-        vm.prank(mallory);
-        vm.expectRevert(EswapSettlement.NothingToClaim.selector);
-        settlement.claimRepayment(malloryOrder);
-        // Alice's share is unchanged by mallory's claim.
-        vm.prank(alice);
-        assertEq(settlement.claimRepayment(aliceOrder), 27.5 ether, "claim order independent");
-        assertEq(token0.balanceOf(address(settlement)), 0, "settlement drained");
-    }
-
-    /// @dev [AUDIT S12-02] Regression: an order that was still open when the scan
-    ///      ran must be revisited once it closes. The old forward-only cursor had
-    ///      already advanced past it, so the denominator stayed low and the first
-    ///      claimer could take far more than its pro-rata share.
-    function test_PoC_Settlement_SyncBeforeClose_NoSkippedOrder() public {
-        address alice = makeAddr("alice-skip");
-        address mallory = makeAddr("mallory-skip");
-
-        bytes32 aliceOrder = keccak256("alice-order-skip");
-        bytes32 malloryOrder = keccak256("mallory-order-skip");
-
-        manager.setNextSwapDelta(-50 ether, 48 ether);
-        _fill(aliceOrder, alice, makeAddr("aliceRecipientSkip"));
-        manager.setNextSwapDelta(-50 ether, 48 ether);
-        _fill(malloryOrder, mallory, makeAddr("malloryRecipientSkip"));
-
-        // Both positions are still OPEN: the scan walks past both.
-        settlement.syncClosedOrders(address(token0), 10);
-        assertEq(settlement.closedOutstandingOwed(address(token0)), 0, "nothing closed yet");
-
-        address aliceRecipient = settlement.orderRecipient(aliceOrder);
-        address malloryRecipient = settlement.orderRecipient(malloryOrder);
-
-        // Now they close, with a shortfall (48 + 15 = 55 receipts vs 80 principal).
-        manager.setNextSwapDelta(48 ether, -47952000000000000000);
-        vm.prank(aliceRecipient);
-        router.closePosition(address(hook), key, aliceRecipient, address(settlement), 0);
-        manager.setNextSwapDelta(15 ether, -47952000000000000000);
-        vm.prank(malloryRecipient);
-        router.closePosition(address(hook), key, malloryRecipient, address(settlement), 0);
-
-        // Both must be counted despite the earlier scan; otherwise alice would
-        // take 40 and mallory 15.
-        vm.prank(alice);
-        assertEq(settlement.claimRepayment(aliceOrder), 27.5 ether, "alice pro-rata");
-        vm.prank(mallory);
-        assertEq(settlement.claimRepayment(malloryOrder), 27.5 ether, "mallory pro-rata");
-        assertEq(token0.balanceOf(address(settlement)), 0, "settlement drained");
+        token0.mint(alice, 10 ether);
+        vm.startPrank(alice);
+        token0.approve(address(settlement), type(uint256).max);
+        vm.expectRevert(EswapSettlement.InvalidFillConsent.selector);
+        settlement.fill(orderId, tampered, fd);
+        vm.stopPrank();
     }
 }
 
-/// @notice PoC 3 — JIT spot RFQ oracle bounds now fail-closed (F-01)
+/// @notice PoC 3 - JIT spot RFQ oracle bounds now fail-closed (F-01)
 contract AuditThirdJITDrainPoC is Test {
     using PoolIdLibrary for PoolKey;
 
@@ -405,13 +332,14 @@ contract AuditThirdJITDrainPoC is Test {
             nonce: 1
         });
 
+        bytes memory sig = _signJIT(params);
         vm.prank(swapper);
         vm.expectRevert(EswapRouterExt.JitOraclePriceUnavailable.selector);
-        ext.executeJITSpotSwap(params, _signJIT(params));
+        ext.executeJITSpotSwap(params, sig);
     }
 
     function test_PoC_JIT_AboveCeiling_Reverts() public {
-        // Set a fair price feed (1:1) → oracle band is 0.98..1.02 ether.
+        // Set a fair price feed (1:1) - oracle band is 0.98..1.02 ether.
         PriceFeedMock feed = new PriceFeedMock();
         feed.setPrice(address(token0), 1e18);
         feed.setPrice(address(token1), 1e18);
@@ -429,9 +357,10 @@ contract AuditThirdJITDrainPoC is Test {
             nonce: 1
         });
 
+        bytes memory sig = _signJIT(params);
         vm.prank(swapper);
         vm.expectRevert(); // JitFillAboveOracleCeiling
-        ext.executeJITSpotSwap(params, _signJIT(params));
+        ext.executeJITSpotSwap(params, sig);
     }
 
     function test_PoC_JIT_FairFill_Succeeds() public {
@@ -455,8 +384,9 @@ contract AuditThirdJITDrainPoC is Test {
             nonce: 1
         });
 
+        bytes memory sig = _signJIT(params);
         vm.prank(swapper);
-        ext.executeJITSpotSwap(params, _signJIT(params));
+        ext.executeJITSpotSwap(params, sig);
 
         assertEq(token1.balanceOf(swapper) - swapperBefore, 1 ether, "swapper receives fair output");
         assertEq(solverBefore - token1.balanceOf(solver), 1 ether, "solver pays fair output");

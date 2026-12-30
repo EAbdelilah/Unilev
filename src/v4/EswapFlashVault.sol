@@ -91,9 +91,10 @@ contract EswapFlashVault is Ownable {
         return asset.balanceOf(address(this));
     }
 
-    /// @notice Pull backup liquidity to the solver or the configured router only.
-    /// @param to     Recipient of the backup liquidity: the solver itself or the
-    ///               EswapRouter that books the borrow escrow.
+    /// @notice Pull backup liquidity. The destination must be the solver itself.
+    /// @param to     Recipient of the backup liquidity. Must equal `solver`; a
+    ///               router destination is rejected because it would not book
+    ///               borrow escrow (see CRIT-ACT-04 below).
     /// @param amount Amount to pull. Reverts if it exceeds the reserve.
     /// @param reason Free-form tag echoed in the event for trace reconstruction.
     /// @return The amount transferred.

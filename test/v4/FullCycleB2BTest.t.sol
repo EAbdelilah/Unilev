@@ -157,6 +157,10 @@ contract FullCycleB2BTest is Test, IUnlockCallback {
         router = EswapRouter(payable(MainnetEnsoRoute.TAKER));
         console2.log("[step] wiring");
         hook.setRouterAndMinCollateralUsd(address(router), 0);
+        // Every router open path pins the collateral recipient to the
+        // governance-set trusted hook (C-01/S10-H01); without this the open
+        // reverts `HookMismatch()` before reaching the hook.
+        router.setTrustedHook(address(hook));
         router.setSolverWhitelist(solver, true);
         if (MainnetEnsoRoute.EXCHANGE_PROXY != address(0)) {
             router.setAllowedAggregator(MainnetEnsoRoute.EXCHANGE_PROXY, true);
@@ -294,6 +298,15 @@ contract FullCycleB2BTest is Test, IUnlockCallback {
         uint256 notional = MainnetEnsoRoute.SELL_AMOUNT;
         uint256 margin = notional / leverage;
         uint256 solverPrincipal = margin;
+
+        // The trader (not the solver) initiates this fill, so the leveraged
+        // aggregator leg is a third-party draw and the whole borrow must be
+        // bonded in `erc20BorrowEscrow` before the open (EswapRouter line ~1299).
+        // Posting that bond is part of the fixture, exactly as in
+        // `test_Moat_SolverFundsBorrow_ProtocolHoldsZeroCapital`; without it the
+        // open reverts `SolverNotAuthorized()` before any economics are reached.
+        vm.prank(solver);
+        router.depositBorrowEscrow(MAINNET_USDC, solverPrincipal);
 
         EswapRouter.AggregatorRoute memory route = EswapRouter.AggregatorRoute({
             exchangeProxy: MainnetEnsoRoute.EXCHANGE_PROXY,

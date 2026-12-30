@@ -13,7 +13,7 @@ import {IPoolManager as LocalPM} from "../interfaces/IPoolManager.sol";
 import {EswapMarginHook, IPriceFeed} from "../EswapMarginHook.sol";
 import {EswapMarginHookLogic} from "../EswapMarginHookLogic.sol";
 import {EswapRouter} from "../EswapRouter.sol";
-import {EswapRouterExt} from "../EswapRouterExt.sol";
+import {EswapRouterExt, IPriceFeedForTrigger} from "../EswapRouterExt.sol";
 import {PoolKey as LocalKey} from "../types/PoolKey.sol";
 import {Currency as LocalCurrency} from "../types/Currency.sol";
 import {PoolId, PoolIdLibrary} from "../types/PoolId.sol";
@@ -292,19 +292,27 @@ contract EswapForkVerificationTest is Test {
     /// @notice JIT: the spot-JIT path completes on the real PoolManager after
     ///         S9-H01 sign/sender/trustedHook fixes.
     function test_JIT_RealPM_Succeeds() public {
-        deal(USDC, swapper, 1000e6);
-        deal(WETH, solver, 10 ether);
+        // Restore real router (setUp points hook.router at the locker for margin tests).
+        hook.setRouterAndMinCollateralUsd(address(router), 0);
+
+        // zeroForOne=true => input=currency0(WETH), output=currency1(USDC).
+        // Swapper provides input (WETH), solver provides output (USDC).
+        deal(WETH, swapper, 10 ether);
+        deal(USDC, solver, 1000e6);
         vm.prank(swapper);
-        IERC20(USDC).approve(address(ext), type(uint256).max);
-        vm.prank(solver);
         IERC20(WETH).approve(address(ext), type(uint256).max);
+        vm.prank(solver);
+        IERC20(USDC).approve(address(ext), type(uint256).max);
+
+        // Oracle bound required by hardening: use the identity FeedStub (1:1 raw units).
+        ext.setTriggerPriceFeed(IPriceFeedForTrigger(address(hook.priceFeed())));
 
         EswapRouterExt.JITSpotParams memory params = EswapRouterExt.JITSpotParams({
             key: lkey,
             zeroForOne: true,
             amountSpecified: -int256(100e6),
             solver: solver,
-            solverOutput: 0.05 ether,
+            solverOutput: 100e6, // within identity-feed oracle band
             minSolverOutput: 0,
             swapper: swapper,
             deadline: block.timestamp + 600,

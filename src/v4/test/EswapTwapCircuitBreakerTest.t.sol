@@ -33,18 +33,20 @@ contract ERC20MockDecimals is ERC20 {
 
 /**
  * @notice Regression tests for the V4-spot vs V3-TWAP circuit breaker, now
- *         LIVE-MARKET GUARD (REDEPLOY-3, [FIX H-2]).
+ *         LIVE-MARKET GUARD (REDEPLOY-3, [FIX H-2]), anchored to the ACTUAL
+ *         execution venue [X-10].
  *
- * The accounting (hook) pool is empty by design (slot0 frozen at init) and is
- * NOT a spot source. The guard therefore compares the REAL V4 slot0 of the
- * configured STANDARD (deep fill) pool against the Chainlink-anchored TWAP. It:
- *   - alerts on ANY honest price for ANY pair (WETH or WBTC) as long as the
- *     standard pool's live slot0 tracks the oracle (deviation < maxPriceSwingBps);
- *   - reverts TwapManipulated when the standard pool's slot0 deviates more than
- *     maxPriceSwingBps from the oracle TWAP (flash-manipulated or stale fill venue);
- *   - degrades to oracle-only (no-op) for accounting-only pairs with no standard
- *     pool configured, because the accounting/liquidation path is oracle-anchored;
- *   - still reverts TwapNotConfigured when a feed is missing (requireTwapOracle).
+ * Single-pool margin opens (`swap` / `swapFor`) swap on the pool the caller
+ * passes as `params.key` (the hook pool). That pool is permissionlessly LP-able
+ * and has no liquidity hooks, so its slot0 is the real fill price; the guard
+ * therefore compares THAT pool's slot0 against the Chainlink-anchored TWAP. The
+ * registered standard pool is only used for unwind swaps and is not the open
+ * venue. The guard:
+ *   - passes when the execution venue tracks the oracle (deviation < maxPriceSwingBps);
+ *   - reverts TwapManipulated when the execution venue deviates more than
+ *     maxPriceSwingBps from the oracle TWAP (flash-manipulated or stale venue);
+ *   - reverts TwapNotConfigured when requireTwapOracle is set and either the feed
+ *     or the execution venue's slot0 is missing.
  */
 contract EswapTwapCircuitBreakerTest is Test {
     using PoolIdLibrary for PoolKey;
@@ -112,48 +114,61 @@ contract EswapTwapCircuitBreakerTest is Test {
         _prankBeforeSwap(); // honest $6000 must NOT revert
     }
 
-    function test_Guard_Passes_OnChainPoolSpotManipulation() public {
-        // Even a wildly manipulated/tampered HOOK-pool slot0 cannot fire the guard:
-        // the spot reference is the live slot0 of the STANDARD (execution) pool,
-        // not the empty accounting pool. When no standard pool is configured the
-        // guard is a no-op — position accounting (collateral/borrow/isLiquidatable)
-        // is oracle-anchored, so a hook-pool price can never be used against the
-        // protocol. 3335 USDC/WETH (-90% manipulation vs honest $3000) slot0 here.
+    function test_Guard_BlocksSwap_TamperedExecutionPoolSlot0() public {
+        // [X-10] Single-pool margin opens execute on THIS pool (the hook pool the
+        // caller passes as `params.key`), not on the registered standard pool. Its
+        // slot0 is therefore the fill price and must be checked. 3335 USDC/WETH
+        // (-90% manipulation vs honest $3000) must be rejected.
         manager.setSlot0(key.toId(), 5010828967500958623728276, 0);
+        vm.expectRevert(EswapMarginLib.TwapManipulated.selector);
+        _prankBeforeSwap();
+    }
+
+    function test_Guard_BlocksSwap_TamperedExecutionPoolSlot0_NoDecimalsConfig() public {
+        // Same tamper rejection when token decimals were never registered.
+        manager.setSlot0(key.toId(), 5010828967500958623728276, 0);
+        vm.expectRevert(EswapMarginLib.TwapManipulated.selector);
+        _prankBeforeSwap();
+    }
+
+    function test_Guard_Passes_HonestExecutionPoolSlot0() public {
+        // Honest execution venue: 3000 USDC per WETH (18/6) tracks the oracle.
+        EswapMarginHookLogic(payable(address(hook))).setTokenDecimals(address(weth), 18);
+        EswapMarginHookLogic(payable(address(hook))).setTokenDecimals(address(usdc), 6);
+        manager.setSlot0(key.toId(), 4339505179874780000000000, 0);
         _prankBeforeSwap(); // must NOT revert
     }
 
-    function test_Guard_Passes_RealStandardPoolSlot0_HonestPrice() public {
-        // The credit lines: WETH(18) → oracle $3000/USDC(6). Honest pool spot =
-        // 3000 USDC per WETH → sqrtPriceX96 = sqrt(3e-9) * 2^96.
+    function test_Guard_Passes_ExecutionVenue_HonestPrice_StandardPoolTampered() public {
+        // [X-10] The open guard is anchored to the EXECUTION venue (`key`). The
+        // standard (deep) pool is only used for unwind swaps, so a manipulated
+        // standard-pool slot0 must not affect (or mask) the open check: an honest
+        // execution pool still passes.
         EswapMarginHookLogic(payable(address(hook))).setTokenDecimals(address(weth), 18);
         EswapMarginHookLogic(payable(address(hook))).setTokenDecimals(address(usdc), 6);
-        _enableStandardPool(4339505179874780000000000);
-        _prankBeforeSwap(); // honest pool tracking the oracle must NOT revert
+        manager.setSlot0(_standardKey().toId(), 3068493539683600000000000, 0); // 50% off
+        manager.setSlot0(key.toId(), 4339505179874780000000000, 0); // honest venue
+        _prankBeforeSwap(); // must NOT revert
     }
 
-    function test_Guard_BlocksSwap_TamperedStandardPoolSlot0() public {
-        // Standard pool slot0 manipulated 50% below the oracle (≈$1500 when the
-        // oracle says $3000): the fill venue is not an honest market read and the
+    function test_Guard_BlocksSwap_TamperedExecutionPoolSlot0_DecimalsConfig() public {
+        // Execution venue manipulated 50% below the oracle (≈$1500 when the
+        // oracle says $3000): the fill price is not an honest market read and the
         // trade must be blocked instead of executing at a bad price.
         EswapMarginHookLogic(payable(address(hook))).setTokenDecimals(address(weth), 18);
         EswapMarginHookLogic(payable(address(hook))).setTokenDecimals(address(usdc), 6);
-        _enableStandardPool(3068493539683600000000000);
+        manager.setSlot0(key.toId(), 3068493539683600000000000, 0);
         vm.expectRevert(EswapMarginLib.TwapManipulated.selector);
         _prankBeforeSwap();
     }
 
-    function test_Guard_BlocksSwap_TamperedStandardPoolSlot0_NoDecimalsConfig() public {
-        // Same tamper rejection when token decimals were never registered — the
-        // guard still detects the (very large) manipulation (defaults 18/18).
-        _enableStandardPool(3068493539683600000000000);
-        vm.expectRevert(EswapMarginLib.TwapManipulated.selector);
-        _prankBeforeSwap();
-    }
-
-    function test_Guard_AccountingOnly_RequireTwapOracle_Passes() public {
-        // requireTwapOracle + no standard pool configured (accounting-only mode):
-        // feeds are present so the guard is a no-op rather than a false positive.
+    function test_Guard_AccountingOnly_RequireTwapOracle_HonestVenuePasses() public {
+        // requireTwapOracle + accounting-only pair (no standard pool configured):
+        // the execution venue exists and tracks the oracle, so the guard passes.
+        // The slot0 below is the honest 3000 USDC/WETH price for an 18/6-dec pair.
+        EswapMarginHookLogic(payable(address(hook))).setTokenDecimals(address(weth), 18);
+        EswapMarginHookLogic(payable(address(hook))).setTokenDecimals(address(usdc), 6);
+        manager.setSlot0(key.toId(), 4339505179874780000000000, 0);
         hook.setConfig(EswapMarginHook.ConfigParams({
             treasury: address(0xBEEF),
             router: address(this),
@@ -165,12 +180,11 @@ contract EswapTwapCircuitBreakerTest is Test {
         _prankBeforeSwap(); // must NOT revert
     }
 
-    function test_Guard_StandardPoolUninitialized_RequireTwapOracle_Reverts() public {
-        // requireTwapOracle + standard pool configured but never initialized
-        // (slot0 == 0): no honest spot to compare → TwapNotConfigured.
+    function test_Guard_ExecutionPoolUninitialized_RequireTwapOracle_Reverts() public {
+        // requireTwapOracle + execution venue never initialized (slot0 == 0): no
+        // honest spot to compare against the oracle, so the open is rejected.
         EswapMarginHookLogic(payable(address(hook))).setTokenDecimals(address(weth), 18);
         EswapMarginHookLogic(payable(address(hook))).setTokenDecimals(address(usdc), 6);
-        EswapMarginHookLogic(payable(address(hook))).setStandardPoolKey(key.toId(), _standardKey());
         hook.setConfig(EswapMarginHook.ConfigParams({
             treasury: address(0xBEEF),
             router: address(this),
@@ -191,11 +205,6 @@ contract EswapTwapCircuitBreakerTest is Test {
             tickSpacing: 60,
             hooks: address(0)
         });
-    }
-
-    function _enableStandardPool(uint160 sqrtPriceX96) internal {
-        EswapMarginHookLogic(payable(address(hook))).setStandardPoolKey(key.toId(), _standardKey());
-        manager.setSlot0(_standardKey().toId(), sqrtPriceX96, 0);
     }
 
     function test_Guard_BlocksSwap_TwapNotConfiguredDefault() public {

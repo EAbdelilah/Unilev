@@ -314,6 +314,10 @@ contract EswapLiquidationKeeperTest is BaseV4Test {
     ///      and emitted nothing).
     function test_Keeper_WithdrawFees_BoundedByBalanceAndEvented() public {
         vm.deal(address(keeper), 1 ether);
+        // Use a fresh payee, not a `0xBEEF` literal: on a live fork that address
+        // already holds POL, which made the absolute balance assertions below
+        // fork-dependent rather than testing `withdrawFees`.
+        address payee = makeAddr("feePayee");
 
         // Non-owner cannot drain trapped rewards.
         vm.prank(automation);
@@ -324,14 +328,14 @@ contract EswapLiquidationKeeperTest is BaseV4Test {
         vm.expectRevert(
             abi.encodeWithSelector(EswapLiquidationKeeper.InsufficientBalance.selector, 2 ether, 1 ether)
         );
-        keeper.withdrawFees(address(0), address(0xBEEF), 2 ether);
+        keeper.withdrawFees(address(0), payee, 2 ether);
 
         // A bounded withdrawal pays out and emits the audit event.
         vm.expectEmit(true, true, false, true, address(keeper));
-        emit FeesWithdrawn(address(0), address(0xBEEF), 1 ether);
-        keeper.withdrawFees(address(0), address(0xBEEF), 1 ether);
+        emit FeesWithdrawn(address(0), payee, 1 ether);
+        keeper.withdrawFees(address(0), payee, 1 ether);
 
-        assertEq(address(0xBEEF).balance, 1 ether);
+        assertEq(payee.balance, 1 ether);
         assertEq(address(keeper).balance, 0);
 
         // ERC20 path is bounded by the token balance too.
@@ -339,10 +343,10 @@ contract EswapLiquidationKeeperTest is BaseV4Test {
         vm.expectRevert(
             abi.encodeWithSelector(EswapLiquidationKeeper.InsufficientBalance.selector, 6 ether, 5 ether)
         );
-        keeper.withdrawFees(address(token0), address(0xBEEF), 6 ether);
+        keeper.withdrawFees(address(token0), payee, 6 ether);
 
-        keeper.withdrawFees(address(token0), address(0xBEEF), 5 ether);
-        assertEq(token0.balanceOf(address(0xBEEF)), 5 ether);
+        keeper.withdrawFees(address(token0), payee, 5 ether);
+        assertEq(token0.balanceOf(payee), 5 ether);
         assertEq(token0.balanceOf(address(keeper)), 0);
     }
 }

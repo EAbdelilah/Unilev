@@ -1040,8 +1040,11 @@ contract EswapMarginHookLogic2 is BaseHook, EswapMarginHookLogicStorage {
 
         if (data.length == 0) return (IHooks.afterSwap.selector, 0);
 
-        (bool isMargin,, address trader) = abi.decode(data, (bool, uint8, address));
-        if (isMargin && trader != address(0)) {
+        (bool isMargin) = abi.decode(data, (bool));
+        if (!isMargin) return (IHooks.afterSwap.selector, 0);
+
+        (,, address trader) = abi.decode(data, (bool, uint8, address));
+        if (trader != address(0)) {
             // [AUDIT CRIT-ACT-04] The single-pool path writes the position record
             // here, so it is the ONLY place that can reject a second open on the
             // same (pool, trader). Without this check a second open silently

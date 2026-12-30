@@ -66,6 +66,10 @@ contract AuditMarginFunderPoC is BaseV4Test {
 
         hook.setRouterAndMinCollateralUsd(address(router), 0);
         EswapMarginHookLogic(payable(address(hook))).setAuthorizedPool(key.toId(), true);
+        // [X-04] Production `registerTradingPair` always records the execution
+        // venue; the router now rejects a caller-supplied venue when the hook has
+        // none on file, so the fixture must register it like production does.
+        EswapMarginHookLogic(payable(address(hook))).setStandardPoolKey(key.toId(), standardPoolKey);
         pm.setSlot0(key.toId(), 1 << 96, 0);
         pm.setSlot0(standardPoolKey.toId(), 1 << 96, 0);
 

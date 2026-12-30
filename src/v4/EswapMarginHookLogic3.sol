@@ -192,7 +192,11 @@ contract EswapMarginHookLogic3 is BaseHook, EswapMarginHookLogicStorage {
         uint256 totalPayout = debt.principal + debt.accumulatedYield;
         if (totalPayout == 0 && borrowedAmount > 0) totalPayout = borrowedAmount;
 
-        uint256 liqReward = (totalSource * LIQUIDATION_REWARD_BPS) / 10000;
+        // [X-02] The liquidator reward is taken only from the surplus above the
+        // solver's senior claim, exactly as full liquidation does. Taking it from
+        // gross proceeds would shift 3% of an underwater slice away from the solver.
+        uint256 surplus = totalSource > totalPayout ? totalSource - totalPayout : 0;
+        uint256 liqReward = (surplus * LIQUIDATION_REWARD_BPS) / 10000;
         uint256 liqDebt = totalSource - liqReward;
         if (liqDebt > totalPayout) liqDebt = totalPayout;
         if (liqDebt > borrowedAmount) liqDebt = borrowedAmount;

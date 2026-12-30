@@ -56,6 +56,9 @@ contract EswapERC7683Test is BaseV4Test {
 
         hook.setRouterAndMinCollateralUsd(address(router), 0);
         EswapMarginHookLogic(payable(address(hook))).setAuthorizedPool(key.toId(), true);
+        // [X-04] Register the venue exactly as production `registerTradingPair`
+        // does; the router rejects a caller venue when none is on file.
+        EswapMarginHookLogic(payable(address(hook))).setStandardPoolKey(key.toId(), standardPoolKey);
         router.setSolverWhitelist(address(0x123), true);
 
         manager.setSlot0(key.toId(), 1 << 96, 0);

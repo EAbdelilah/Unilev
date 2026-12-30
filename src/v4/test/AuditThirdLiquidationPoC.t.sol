@@ -167,6 +167,11 @@ contract AuditThirdLiquidationPoC is BaseV4Test {
         // Crash price
         ff.setPrice(address(token0), 1e18);
         ff.setPrice(address(token1), 0.5e18);
+        // [X-10] The TWAP guard now checks the pool the swap actually executes
+        // on, so a real crash moves that pool's slot0 too. token0 = $1 and
+        // token1 = $0.50 means pool price (token1 per token0) = 2, i.e.
+        // sqrtPriceX96 = sqrt(2) * 2^96.
+        manager.setSlot0(key2.toId(), 112045541949572279837463876454, 0);
 
         // 2nd trader opens at crashed price to cache the mark
         address t2 = makeAddr("trader2");

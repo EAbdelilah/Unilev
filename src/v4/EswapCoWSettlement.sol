@@ -224,10 +224,12 @@ contract EswapCoWSettlement is CowSigning {
         owner = recoveredOwner;
         if (owner == address(0)) revert InvalidOwner();
 
-        // Receiver marker must resolve back to the owner: proceeds (the
-        // position) always belong to the order signer.
-        if (order.receiver != CowOrder.RECEIVER_SAME_AS_OWNER && order.receiver != owner) {
-            revert ReceiverMismatch(order.receiver, owner);
+        // [X-09] Venue binding: require the signed order to name this settlement as
+        // receiver so the same CoW order cannot be replayed on GPv2/another venue
+        // where the trader also granted allowance. The position is still credited
+        // to the recovered owner (the signer), not to the receiver.
+        if (order.receiver != address(this)) {
+            revert ReceiverMismatch(order.receiver, address(this));
         }
 
         // Order UID = orderDigest ‖ owner ‖ validTo (56 bytes) — the exact CoW

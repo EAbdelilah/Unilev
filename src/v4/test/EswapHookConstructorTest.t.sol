@@ -167,6 +167,27 @@ contract EswapHookConstructorTest is Test {
     }
 
     // ---------------------------------------------------------------------
+    // Validation: price feed agreement [X-06]
+    // ---------------------------------------------------------------------
+
+    /// @dev The delegatecall'd logic also reads `priceFeed` from its own
+    ///      immutable. A mismatch silently disables/misroutes oracle reads.
+    function test_Constructor_RevertPriceFeedMismatchOnLogic() public {
+        PriceFeedMock otherFeed = new PriceFeedMock();
+        (address logic, address logic2) = EswapHookDeployLib.deployLogic(address(manager), address(otherFeed));
+        vm.expectRevert(EswapMarginHook.LogicPriceFeedMismatch.selector);
+        _deploy(logic, logic2, owner, _flagAddress());
+    }
+
+    function test_Constructor_RevertPriceFeedMismatchOnLogic2() public {
+        PriceFeedMock otherFeed = new PriceFeedMock();
+        (, address logic2) = EswapHookDeployLib.deployLogic(address(manager), address(otherFeed));
+        (address logic,) = EswapHookDeployLib.deployLogic(address(manager), address(priceFeed));
+        vm.expectRevert(EswapMarginHook.LogicPriceFeedMismatch.selector);
+        _deploy(logic, logic2, owner, _flagAddress());
+    }
+
+    // ---------------------------------------------------------------------
     // Validation: hook permission bits
     // ---------------------------------------------------------------------
 

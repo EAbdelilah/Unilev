@@ -112,7 +112,13 @@ contract AuditRemediationExtra is Test {
         assertEq(token.balanceOf(solver), 500e6, "excess 500e6 stays with the solver");
     }
 
-    function test_FlashVault_Pull_SolverAndRouterOnly() public {
+    /// @dev [AUDIT CRIT-ACT-04 / S9-M04] `pull` used to accept ANY destination, so
+    ///      a compromised solver key could wire the reserve out with no callback.
+    ///      It is now restricted to the solver itself; routing to the configured
+    ///      `solverRouter` does not book borrow escrow and is therefore NOT a valid
+    ///      settlement path. This test asserts the restriction (it previously
+    ///      asserted the removed behaviour).
+    function test_FlashVault_Pull_SelfOnly() public {
         ERC20Mock token = new ERC20Mock("USD Coin", "USDC");
         EswapFlashVault vault = new EswapFlashVault(IERC20(address(token)), address(this));
         address solver = makeAddr("solver");
@@ -124,22 +130,34 @@ contract AuditRemediationExtra is Test {
         token.approve(address(vault), type(uint256).max);
         vault.fund(1_000e6);
 
+        // Only the solver may call `pull` at all.
+        vm.expectRevert(EswapFlashVault.NotSolver.selector);
+        vault.pull(solver, 1e6, "notSolver");
+
+        // The configured router is NOT a valid destination.
         vm.prank(solver);
+        vm.expectRevert(EswapFlashVault.UnauthorizedDestination.selector);
         vault.pull(router, 400e6, "escrow");
-        assertEq(token.balanceOf(router), 400e6);
+
+        // Neither is any other third-party address.
+        vm.prank(solver);
+        vm.expectRevert(EswapFlashVault.UnauthorizedDestination.selector);
+        vault.pull(makeAddr("attacker"), 400e6, "exfiltrate");
+
+        // The solver itself is the only accepted destination, and the draw is
+        // recorded as outstanding debt.
+        vm.prank(solver);
+        vault.pull(solver, 400e6, "working capital");
+        assertEq(token.balanceOf(solver), 400e6);
         assertEq(vault.outstanding(solver), 400e6, "draw recorded as outstanding");
 
-        vm.prank(solver);
-        vault.pull(solver, 100e6, "topup");
-        assertEq(token.balanceOf(solver), 100e6);
-
         // Repay clears the outstanding ledger.
-        token.mint(solver, 500e6);
         vm.startPrank(solver);
         token.approve(address(vault), type(uint256).max);
-        vault.repay(500e6);
+        vault.repay(400e6);
         vm.stopPrank();
         assertEq(vault.outstanding(solver), 0, "repaid");
+        assertEq(token.balanceOf(solver), 0, "solver returned the draw");
     }
 
     // ─── HIGH-ACT-03 + MED-12: PriceFeed bounds and decimals ───────────────

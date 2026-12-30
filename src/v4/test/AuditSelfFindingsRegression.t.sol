@@ -70,6 +70,9 @@ contract AuditSelfFindingsRegression is BaseV4Test {
         hook.setRouterAndMinCollateralUsd(address(router), 0);
         router.setTrustedHook(address(hook));
         EswapMarginHookLogic(payable(address(hook))).setAuthorizedPool(key.toId(), true);
+        // [X-04] Match production `registerTradingPair`: register the venue so the
+        // router's registered-venue gate accepts the caller-supplied `stdKey`.
+        EswapMarginHookLogic(payable(address(hook))).setStandardPoolKey(key.toId(), stdKey);
         EswapMarginHookLogic(payable(address(hook))).setTokenDecimals(address(token0), 18);
         EswapMarginHookLogic(payable(address(hook))).setTokenDecimals(address(token1), 18);
         priceFeed.setPrice(address(token0), 1e18);

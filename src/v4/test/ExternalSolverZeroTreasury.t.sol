@@ -130,6 +130,11 @@ contract ExternalSolverZeroTreasuryTest is Test, IUnlockCallback {
         router = new EswapRouter(IPoolManager(BASE_PM));
         router.setTrustedHook(address(hook));
         settlement = new EswapCoWSettlement(router, GPV2_SETTLEMENT);
+        // The CoW settlement pulls the solver-funded borrow leg, so the router
+        // must treat it as a settlement (it is not the trader and it is not the
+        // funder). Without this the fill reverts `ExecutorUnauthorized` before
+        // any economics are exercised.
+        router.setSettlementWhitelist(address(settlement), true);
 
         hook.setRouterAndMinCollateralUsd(address(router), 0);
         hook.setConfig(
@@ -412,7 +417,8 @@ contract ExternalSolverZeroTreasuryTest is Test, IUnlockCallback {
         o = CowOrder.Data({
             sellToken: BASE_USDC,
             buyToken: BASE_WETH,
-            receiver: CowOrder.RECEIVER_SAME_AS_OWNER,
+            // [X-09] Venue-bound receiver: the signed order is fillable only here.
+            receiver: address(settlement),
             sellAmount: MARGIN,
             buyAmount: 0.5 ether, // slippage floor on the WETH bought
             validTo: uint32(block.timestamp + 1 hours),

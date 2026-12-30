@@ -731,8 +731,16 @@ contract EswapRouter is
         // A failed read bubbles up and reverts: an unreadable registry must not
         // become an open venue (the trusted hook always answers).
         PoolKey memory reg = IEswapHook(key.hooks).standardPoolKeys(key.toId());
-        // Accounting-only pool: no execution venue registered.
-        if (Currency.unwrap(reg.currency0) == address(0) && Currency.unwrap(reg.currency1) == address(0)) return;
+        bool regEmpty =
+            Currency.unwrap(reg.currency0) == address(0) && Currency.unwrap(reg.currency1) == address(0);
+        if (regEmpty) {
+            // Accounting-only: no registered venue => no caller-supplied venue (X-04).
+            if (
+                Currency.unwrap(standardPoolKey.currency0) == address(0)
+                    && Currency.unwrap(standardPoolKey.currency1) == address(0)
+            ) return;
+            revert StandardPoolKeyMismatch();
+        }
         if (keccak256(abi.encode(reg)) != keccak256(abi.encode(standardPoolKey))) revert StandardPoolKeyMismatch();
     }
 
@@ -927,6 +935,10 @@ contract EswapRouter is
                 _safeRefundETH(refundRecipient, ethAttached - marginAmount);
             }
         } else {
+            // ERC20 input: any attached ETH is accidental and must not be stranded.
+            if (ethAttached > 0) {
+                _safeRefundETH(refundRecipient, ethAttached);
+            }
             // Settle the trader's margin (router's -margin delta from the swap)
             if (marginAmount > 0) {
                 manager.sync(input);
@@ -1194,10 +1206,15 @@ contract EswapRouter is
         //    never the whole router balance (which may hold unrelated native takes
         //    from other flows). Native margin is capped at `marginAmount`: the
         //    borrow leg comes from the solver's escrow, so anything beyond the
-        //    margin is returned. Uses a safe call so a contract recipient cannot
-        //    DoS the refund with the 2300-gas transfer() stipend.
-        if (inputNative && ethAttached > marginAmount) {
-            _safeRefundETH(refundRecipient, ethAttached - marginAmount);
+        //    margin is returned. For ERC20-input opens, any attached ETH is
+        //    accidental and must be refunded in full. Uses a safe call so a
+        //    contract recipient cannot DoS the refund with the 2300-gas transfer() stipend.
+        if (inputNative) {
+            if (ethAttached > marginAmount) {
+                _safeRefundETH(refundRecipient, ethAttached - marginAmount);
+            }
+        } else if (ethAttached > 0) {
+            _safeRefundETH(refundRecipient, ethAttached);
         }
 
         if (params.hookData.length > 0) {

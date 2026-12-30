@@ -6,8 +6,8 @@
  * treat CoW as one venue among four. Behaviour is preserved exactly:
  *
  *   - the order encoding is the byte-exact canonical CoW `KIND_SELL` /
- *     `BALANCE_ERC20` / `RECEIVER_SAME_AS_OWNER` payload from
- *     `src/v4/cow/CowOrder.sol`, and
+ *     `BALANCE_ERC20` payload from `src/v4/cow/CowOrder.sol`, with
+ *     `receiver = EswapCoWSettlement` (venue binding, [X-09]), and
  *   - the direct path calls `EswapCoWSettlement.fillOrder` with the EIP-1271
  *     signature packed as `abi.encodePacked(owner, innerSignature)`.
  *
@@ -27,7 +27,6 @@ import {
     CowScheme,
     KIND_SELL,
     leverageCommitment,
-    RECEIVER_SAME_AS_OWNER,
     SIGNING_SCHEME_TO_ENUM,
     type CowOrderData,
     type FillParams,
@@ -52,8 +51,10 @@ export class CowVenue extends BaseSupplyVenue<CowOrderData> {
 
     /**
      * Formats an incoming aggregator intent as an EIP-712/EIP-1271 CoW order.
-     * `receiver = address(0)` (proceeds to the order signer), so the position is
-     * credited to the recovered order owner exactly like a native CoW order.
+     * `receiver = EswapCoWSettlement` (venue binding, [X-09]): only this
+     * settlement may fill the signature, so a trader who also approved GPv2
+     * cannot have the same order replayed there. The position is still credited
+     * to the recovered order owner exactly like a native CoW order.
      *
      * [AUDIT CRIT-05] `appData` is ALWAYS derived from the intent's leverage via
      * `leverageCommitment()`. `EswapCoWSettlement.fillOrder` reverts
@@ -78,12 +79,18 @@ export class CowVenue extends BaseSupplyVenue<CowOrderData> {
         }
         const validTo = nowSec + (intent.validToOffsetSec ?? 3600);
         if (validTo > 0xffffffff) throw new Error("validTo overflows uint32");
+        // [X-09] The signed `receiver` is the venue marker: EswapCoWSettlement only
+        // fills orders whose receiver is itself, which blocks replaying the same
+        // signature on GPv2 (or any other venue) the trader also approved.
+        if (this.cfg.settlement === undefined) {
+            throw new Error("[cow] COW_SETTLEMENT_ADDRESS not configured: cannot build a venue-bound order");
+        }
         return {
             venue: this.info.id,
             payload: {
                 sellToken: intent.tokenIn,
                 buyToken: intent.tokenOut,
-                receiver: RECEIVER_SAME_AS_OWNER,
+                receiver: this.cfg.settlement,
                 sellAmount: intent.amountIn,
                 buyAmount: intent.minAmountOut,
                 validTo,

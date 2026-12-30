@@ -255,7 +255,8 @@ contract EswapSepoliaLiveStackReplay is Test, IUnlockCallback {
         o = CowOrder.Data({
             sellToken: sell,
             buyToken: buy,
-            receiver: address(0),
+            // [X-09] Venue-bound receiver: the signed order is fillable only here.
+            receiver: address(settlement),
             sellAmount: margin,
             buyAmount: minOut,
             validTo: validTo,

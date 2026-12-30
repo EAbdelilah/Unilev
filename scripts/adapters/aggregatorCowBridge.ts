@@ -27,7 +27,6 @@ import {
     CowScheme,
     KIND_SELL,
     leverageCommitment,
-    RECEIVER_SAME_AS_OWNER,
     SIGNING_SCHEME_TO_ENUM,
     type CowOrderData,
     type FillParams,
@@ -61,8 +60,10 @@ export class AggregatorCowBridge {
 
     /**
      * Formats an incoming aggregator intent as an EIP-712/EIP-1271 CoW order.
-     * `receiver = address(0)` (proceeds to the order signer), so the position
-     * is credited to the recovered order owner exactly like a native CoW order.
+     * `receiver = EswapCoWSettlement` (venue binding, [X-09]): only this
+     * settlement may fill the signature, so the same order cannot be replayed on
+     * GPv2 where the trader may also have granted allowance. The position is
+     * still credited to the recovered order owner.
      *
      * [AUDIT CRIT-05] `appData` is ALWAYS derived from the intent's leverage via
      * `leverageCommitment()`; it is never a static/free-form tag.
@@ -90,7 +91,8 @@ export class AggregatorCowBridge {
         return {
             sellToken: intent.tokenIn,
             buyToken: intent.tokenOut,
-            receiver: RECEIVER_SAME_AS_OWNER,
+            // [X-09] Venue-bound receiver: only EswapCoWSettlement may fill it.
+            receiver: this.cfg.settlement,
             sellAmount: intent.amountIn,
             buyAmount: intent.minAmountOut,
             validTo,

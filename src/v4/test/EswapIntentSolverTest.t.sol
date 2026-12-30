@@ -60,8 +60,9 @@ contract EswapIntentSolverTest is BaseV4Test {
 
         hook.setRouterAndMinCollateralUsd(address(router), 0);
         EswapMarginHookLogic(payable(address(hook))).setAuthorizedPool(key.toId(), true);
+        // [X-04] Register the venue as production `registerTradingPair` does.
+        EswapMarginHookLogic(payable(address(hook))).setStandardPoolKey(key.toId(), standardPoolKey);
         // DELIBERATELY NOT whitelisting `solver`: the intent must authorize it.
-
         manager.setSlot0(key.toId(), 1 << 96, 0);
         manager.setSlot0(standardPoolKey.toId(), 1 << 96, 0);
 
@@ -399,6 +400,11 @@ contract EswapIntentSolverTest is BaseV4Test {
         // registered solver is the initiator. H-01 only blocks THIRD PARTIES from
         // drawing a registered solver's wallet without an escrow bond.
         router.setSolverWhitelist(solver, true);
+        // The solver-funded multi-pool path ALSO requires the funder to be
+        // settlement-whitelisted when it is not the trader (it is the account
+        // whose wallet is spent). That gate predates this suite; register both so
+        // the test still exercises "no escrow needed for a registered solver".
+        router.setSettlementWhitelist(solver, true);
 
         vm.startPrank(solver);
         token0.approve(address(router), type(uint256).max);

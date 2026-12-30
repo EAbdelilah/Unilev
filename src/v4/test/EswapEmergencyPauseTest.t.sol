@@ -47,6 +47,8 @@ contract EswapEmergencyPauseTest is BaseV4Test {
 
         hook.setRouterAndMinCollateralUsd(address(router), 0);
         EswapMarginHookLogic(payable(address(hook))).setAuthorizedPool(key.toId(), true);
+        // [X-04] Register the venue as production `registerTradingPair` does.
+        EswapMarginHookLogic(payable(address(hook))).setStandardPoolKey(key.toId(), standardPoolKey);
 
         manager.setSlot0(key.toId(), 1 << 96, 0);
         manager.setSlot0(standardPoolKey.toId(), 1 << 96, 0);

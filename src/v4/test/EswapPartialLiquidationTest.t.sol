@@ -221,11 +221,13 @@ contract EswapPartialLiquidationTest is BaseV4Test {
 
         router.partialLiquidate(address(hook), key, address(this), 0, 5000);
 
-        // The slice's whole net proceeds (minus the 3% liquidation reward) repay
-        // debt: 12 - 0.36 = 11.64, leaving 20 - 11.64 = 8.36.
-        uint256 expectedDebtRepaid = 12 ether - (12 ether * 300) / 10_000;
+        // [X-02] The 3% liquidation reward is taken only from SURPLUS above the
+        // solver's senior claim, exactly as in full liquidation. This slice
+        // realises 12 against a 20 claim, so there is no surplus and every unit
+        // of the 12 repays debt. The old gross-based reward skimmed 0.36 out of
+        // the solver's principal.
         assertEq(_collateral(), c0 / 2, "half the collateral was seized");
-        assertEq(_borrowed(), b0 - expectedDebtRepaid, "slice proceeds repaid as debt, not a proportional share");
+        assertEq(_borrowed(), b0 - 12 ether, "slice proceeds repay debt; no reward skimmed from principal");
         assertEq(_trader(), address(this), "position survives");
 
         // The survivor is now healthy: a second partial is rejected by the

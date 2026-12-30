@@ -65,6 +65,13 @@ contract EswapMainnetOneCentMarginForkTest is Test {
         // amount the way the real oracle would, the price must be quoted per raw
         // unit: $1 == 1e18 scaled by 10^(18-6) == 1e30.
         priceFeed.setPrice(BASE_USDC, 1e30);
+        // [X-10] `checkTwap` reads `getTwapPrice`, whose convention is USD_18 per
+        // WHOLE token (the real Chainlink path normalizes raw amounts). The raw
+        // per-unit quote above only exists to make the mock's non-normalizing
+        // `getAmountInUsd` behave like production, so supply the whole-token
+        // quotes separately instead of double-counting the 12-decimal gap.
+        priceFeed.setTwapPrice(BASE_WETH, 3000e18);
+        priceFeed.setTwapPrice(BASE_USDC, 1e18);
 
         address hookAddress = address(uint160((1 << 159) | (1 << 158) | (1 << 153) | (1 << 152) | (1 << 148)));
         (address _hookLogic, address _hookLogic2) = EswapHookDeployLib.deployLogic(address(manager), address(priceFeed));

@@ -124,8 +124,16 @@ The trader signs a normal CoW order under the real GPv2 domain (name
 | `feeAmount` | `0` |
 | `sellTokenBalance`, `buyTokenBalance` | `erc20` (`keccak256("erc20")`) |
 | `sellToken` / `buyToken` | USDC or WETH, one each way |
-| `receiver` | `0x0` (same as owner) |
+| `receiver` | `EswapCoWSettlement` (venue binding — see below) |
 | `appData` | `keccak256(bytes(appDataJson(L)))` for the leverage `L` |
+
+**Venue binding (X-09).** `receiver` must be the `EswapCoWSettlement` address
+itself. The signed order is therefore bound to this venue: if the trader has also
+approved GPv2 (or any other venue), the same signature cannot be replayed there,
+because that venue requires `receiver` to be its own settlement. The position is
+still credited to the recovered owner (the signer), not to the receiver; the
+receiver is only a replay/venue marker. Orders with `receiver` = `0x0` or any
+other address revert `ReceiverMismatch`.
 
 Signing schemes accepted: EIP-712, eth_sign, EIP-1271 (smart-contract wallets),
 and pre-sign.
@@ -163,7 +171,8 @@ struct FillParams { uint8 leverage; address solver; PoolKey key; PoolKey standar
   caller. Orders that fail are skipped and counted in `failed`, so one bad order
   cannot revert the batch (AUDIT HIGH-9).
 - **Replay.** Each order's UID is `keccak256(digest ‖ owner ‖ validTo)`, and it is
-  marked filled on the first fill.
+  marked filled on the first fill. Cross-venue replay is additionally blocked by
+  binding the signed `receiver` to this settlement (X-09, §3.1).
 - **Margin source.** The margin is pulled from the **order owner** when the owner
   has approved the settlement for at least `sellAmount`. Otherwise the settlement
   pulls it from the **solver**, which funds the trader's collateral. **Only fill an
@@ -209,10 +218,17 @@ escrow route (§3.4).
 
 ### 4.2 `EswapSettlement` (generic, ERC-7683 origin data)
 
-`EswapSettlement.fill(orderId, originData, fillerData)` is permissionless. The
-filler fronts `notional` and is recorded as the position's `positionSolver`. The
-filler recovers its principal and yield through `claimRepayment` after the
-position closes. Verify `originData` against the origin contract before filling.
+`EswapSettlement.fill(orderId, originData, fillerData)` is permissionless but origin-bound.
+`fillerData` is `abi.encode(uint256 deadline, bytes recipientSignature)` where the recipient
+signs an EIP-712 `FillConsent(orderId, keccak256(originData), deadline)` over the exact
+`originData` (pools, size, leverage, direction, `minAmountOut`, recipient).
+
+The filler (`msg.sender`) is recorded as the position's `positionSolver`. Only the margin is
+pulled by the settlement; the borrow leg is drawn from the filler's own router escrow, so the
+filler must pre-fund `router.depositBorrowEscrow(...)` (or `depositNativeBorrow`) before
+filling. On close/liquidation the hook pays principal (debt token) and LP yield (collateral
+token) directly to the filler — there is no `claimRepayment` and the settlement holds no
+balance between transactions. Verify `originData` against the origin contract before filling.
 
 ### 4.3 UniswapX and 1inch Fusion (permissionless, solver-funded)
 

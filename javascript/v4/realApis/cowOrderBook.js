@@ -120,9 +120,14 @@ function fixedOrder() {
 /** A fillable probe: appData MUST commit the leverage or
  *  `EswapCoWSettlement.fillOrder` reverts `LeverageCommitmentMismatch`
  *  (AUDIT CRIT-05). Kept SEPARATE from `fixedOrder()` so the canonical
- *  byte-compat vector above stays pinned to the on-chain test's appData. */
-function fillableProbe(leverage = PROBE_LEVERAGE) {
-    return { ...fixedOrder(), appData: leverageCommitment(leverage) }
+ *  byte-compat vector above stays pinned to the on-chain test's appData.
+ *
+ *  [X-09] `receiver` MUST be the `EswapCoWSettlement` address: the settlement
+ *  rejects any other receiver (venue binding), so the default below is the
+ *  canonical Base deployment. Pass the target chain's settlement explicitly. */
+const COW_SETTLEMENT_BASE = "0x7341859C0D7e039118b3f85F341583EBCDB8c960"
+function fillableProbe(leverage = PROBE_LEVERAGE, receiver = COW_SETTLEMENT_BASE) {
+    return { ...fixedOrder(), receiver, appData: leverageCommitment(leverage) }
 }
 
 /** Real CoW order-book quote proxy. `sellAmountBeforeFee` is the modern

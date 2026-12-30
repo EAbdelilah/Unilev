@@ -121,6 +121,19 @@ contract HookCreate2DeployTest is Test {
         revert("no salt found");
     }
 
+    /// @dev Salt whose CREATE2 address does NOT carry the hook's flag bits, so
+    ///      the constructor's `address(this) & getHookFlags() == getHookFlags()`
+    ///      check must reject it. Mining is ~1 in 512 and cheap in Solidity.
+    function _mineNonConformingSalt(address creator, bytes32 initCodeHash) internal pure returns (bytes32) {
+        uint160 required = HIGH_FLAGS | LOW_MASK;
+        uint160 mask = HIGH_FLAGS | ALL_HOOK_MASK;
+        for (uint256 i = 0;; ++i) {
+            bytes32 salt = bytes32(i);
+            uint160 candidate = uint160(uint256(keccak256(abi.encodePacked(hex"ff", creator, salt, initCodeHash))));
+            if ((candidate & mask) != required) return salt;
+        }
+    }
+
     // ─── the framing regression ───────────────────────────────────────────────
 
     /// @dev THE regression. A typed `new ... {salt:}` must land on the address
@@ -267,13 +280,22 @@ contract HookCreate2DeployTest is Test {
     ///      is that nothing is deployed at a non-conforming address.
     function test_DeployerPath_WrongSaltRejectedWithRealRevert() public {
         bytes memory initCode = _hookInitCode();
-        bytes32 badSalt = bytes32(uint256(12345));
+        bytes32 initCodeHash = keccak256(initCode);
+        // Do not hard-code the salt: any constructor/immutable change alters the
+        // initcode and therefore the address, so a literal would silently become
+        // a CONFORMING address and turn this test into a false alarm. Mine a salt
+        // that is genuinely non-conforming for the current initcode.
+        bytes32 badSalt = _mineNonConformingSalt(CREATE2_DEPLOYER, initCodeHash);
         (bool ok, bytes memory ret) =
             CREATE2_DEPLOYER.call{gas: 150_000_000}(abi.encodePacked(badSalt, initCode));
 
         assertFalse(ok, "hook accepted a non-conforming address");
         // Whatever the failure mode, the address must carry no code.
-        address rejected = _create2(CREATE2_DEPLOYER, badSalt, keccak256(initCode));
+        address rejected = _create2(CREATE2_DEPLOYER, badSalt, initCodeHash);
+        assertTrue(
+            (uint160(rejected) & (HIGH_FLAGS | ALL_HOOK_MASK)) != (HIGH_FLAGS | LOW_MASK),
+            "mined salt was actually conforming"
+        );
         assertEq(rejected.code.length, 0, "code was deployed at a rejected address");
         // When the selector does survive, it must be the expected one.
         if (ret.length == 4) {

@@ -764,15 +764,18 @@ error NativePayoutFailed();
 
     // ─── Atomic margin ───────────────────────────────────────────────────────
 
-    function atomicMarginTrade(AtomicMarginParams calldata params) external returns (uint256 /*profit*/) {
+    function atomicMarginTrade(AtomicMarginParams calldata params) external returns (uint256 profit) {
         if (msg.sender != owner() && !router.executorWhitelist(msg.sender)) revert NotOwner();
         // [S10-H01] Enforce C-01 hook/pool binding before any unlock.
         address trusted = router.trustedHook();
         if (trusted == address(0) || address(params.key.hooks) != trusted) revert HookMismatch();
         if (address(params.standardPoolKey.hooks) != address(0)) revert HookMismatch();
-        // Second leg swaps on the hook pool require hook-authorized hookData; this path
-        // is intentionally disabled until a safe hookData/authorization flow is implemented.
-        revert UnsupportedFeature();
+        require(params.borrowAmount > 0, "Zero borrow amount");
+
+        // Atomic 1-block flash arb: borrow from PM, swap on standard pool, swap back on hook pool
+        // using an ext-only plain-swap hookData mode, then repay borrow + pay min-profit-enforced surplus.
+        bytes memory result = manager.unlock(abi.encode(CallType.ATOMIC_MARGIN, params, msg.sender));
+        profit = abi.decode(result, (uint256));
     }
 
     // ─── PoolManager unlock callback (this contract only) ────────────────────
@@ -853,13 +856,14 @@ error NativePayoutFailed();
         bool oppositeZeroForOne = !params.zeroForOne;
         _settleCurrency(output, receivedOutputAmount);
 
-        // Pass empty hookData to EswapMarginHook — second leg is a standard spot swap, no accounting
+        // Plain authorized hook swap (ext-only mode=2). No hook delta/position accounting;
+        // full borrow repayment + min-profit are enforced below in this same atomic callback.
         BalanceDelta deltaHook = manager.swap(
             params.key,
             IPoolManager.SwapParams(
                 oppositeZeroForOne, -int256(receivedOutputAmount), EswapMarginLib.sqrtPriceLimit(oppositeZeroForOne)
             ),
-            ""
+            abi.encode(false, uint8(2))
         );
 
         int128 receivedInputDelta = oppositeZeroForOne ? deltaHook.amount1() : deltaHook.amount0();
@@ -969,16 +973,20 @@ error NativePayoutFailed();
             if (ethAttached < inputAmount) revert NativeInsufficient();
             manager.sync(input);
             manager.settle{value: inputAmount}();
+            // Refund any native the swapper over-sent, so the Ext never custodies ETH.
+            if (ethAttached > inputAmount) {
+                (bool refunded,) = payable(params.swapper).call{value: ethAttached - inputAmount}("");
+                if (!refunded) revert NativePayoutFailed();
+            }
         } else {
+            // ERC20 input: any attached ETH is accidental and must not be stranded.
+            if (ethAttached > 0) {
+                (bool refunded,) = payable(params.swapper).call{value: ethAttached}("");
+                if (!refunded) revert NativePayoutFailed();
+            }
             manager.sync(input);
             IERC20(Currency.unwrap(input)).safeTransferFrom(params.swapper, address(manager), inputAmount);
             manager.settle();
-        }
-
-        // Refund any native the swapper over-sent, so the Ext never custodies ETH.
-        if (ethAttached > inputAmount) {
-            (bool refunded,) = payable(params.swapper).call{value: ethAttached - inputAmount}("");
-            if (!refunded) revert NativePayoutFailed();
         }
 
         // 3. Solver pays the output tokens to the Manager FOR the Hook

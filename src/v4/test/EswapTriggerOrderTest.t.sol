@@ -80,13 +80,18 @@ contract EswapTriggerOrderTest is BaseV4Test {
         filler = makeAddr("filler");
 
         // Filler funds the whole notional (margin + borrow) of each open.
-        token0.mint(filler, 1_000 ether);
+        token0.mint(filler, 10_000 ether);
         // The hook must physically pay solver + trader on the close unwind.
         token0.mint(address(hook), 1_000 ether);
         token1.mint(address(hook), 1_000 ether);
 
         vm.startPrank(filler);
         token0.approve(address(settlement), type(uint256).max);
+        // [X-03] `fill` is the solver: the borrow leg is drawn from ITS router
+        // escrow (no pooled repayment pot), so a third-party filler must bond it.
+        // 2x on 10 ether margin => 10 ether token0 borrow per open.
+        token0.approve(address(router), type(uint256).max);
+        router.depositBorrowEscrow(address(token0), 500 ether);
         vm.stopPrank();
     }
 
@@ -95,6 +100,19 @@ contract EswapTriggerOrderTest is BaseV4Test {
     /// @dev Opens a 10 ether margin, 2x SHORT-token1 position for `trader`.
     ///      Borrow = 10 ether token0, collateral = 19.104 ether token1 (after the
     ///      0.1% protocol fee on the mock's 19.2 ether fill output).
+    /// @dev [X-01] The recipient must sign an EIP-712 `FillConsent(orderId,
+    ///      keccak256(originData), deadline)`; the settlement rejects a bare fill.
+    function _fillConsent(bytes32 orderId, bytes memory originData, uint256 deadline)
+        internal
+        returns (bytes memory)
+    {
+        bytes32 structHash =
+            keccak256(abi.encode(settlement.FILL_CONSENT_TYPEHASH(), orderId, keccak256(originData), deadline));
+        bytes32 digest = keccak256(abi.encodePacked("\x19\x01", settlement.DOMAIN_SEPARATOR(), structHash));
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(TRADER_PK, digest);
+        return abi.encode(deadline, abi.encodePacked(r, s, v));
+    }
+
     function _open() internal {
         bytes memory originData = abi.encode(
             key,
@@ -106,8 +124,10 @@ contract EswapTriggerOrderTest is BaseV4Test {
             abi.encode(true, uint8(2), trader),
             uint256(0)
         );
+        bytes32 orderId = keccak256(abi.encode("trigger-order", block.timestamp, trader));
+        bytes memory fillData = _fillConsent(orderId, originData, block.timestamp + 1 hours);
         vm.prank(filler);
-        settlement.fill(keccak256(abi.encode("trigger-order", block.timestamp, trader)), originData, "");
+        settlement.fill(orderId, originData, fillData);
     }
 
     function _order(uint256 nonce, uint256 triggerPrice18, bool aboveOrBelow, uint256 minAmountOut, uint256 deadline)
@@ -220,13 +240,15 @@ contract EswapTriggerOrderTest is BaseV4Test {
         EswapRouterExt.TriggerOrder memory order = _order(10, 1.4e18, true, 1, block.timestamp + 1 days);
         _arm(order);
 
-        uint256 solverBefore = token0.balanceOf(address(settlement));
+        uint256 solverBefore = token0.balanceOf(filler);
         vm.prank(keeper);
         ext.executeTriggerOrder(address(hook), key, trader);
 
         assertEq(_collateral(), 0, "position must be closed by the trigger");
-        // Solver repaid the 10 ether borrow principal.
-        assertEq(token0.balanceOf(address(settlement)), solverBefore + 10 ether, "solver repaid");
+        // [X-03] The filler IS the solver; the hook repays it directly. The
+        // settlement is only a relay and must hold nothing between fills.
+        assertEq(token0.balanceOf(filler), solverBefore + 10 ether, "solver repaid");
+        assertEq(token0.balanceOf(address(settlement)), 0, "settlement holds no solver funds");
         assertEq(_armedDeadline(), 0, "order cleared");
     }
 
@@ -332,12 +354,13 @@ contract EswapTriggerOrderTest is BaseV4Test {
         EswapRouterExt.TriggerOrder memory order = _order(17, 1.5e18, true, 1, block.timestamp + 1 days);
         _arm(order);
 
-        uint256 solverBefore = token0.balanceOf(address(settlement));
+        uint256 solverBefore = token0.balanceOf(filler);
         vm.prank(keeper);
         ext.executeTriggerOrder(address(hook), key, trader);
 
         assertEq(_collateral(), 0, "trigger close executed inside the liquidation window");
-        assertEq(token0.balanceOf(address(settlement)), solverBefore + 10 ether, "solver repaid");
+        // [X-03] Repayment goes to the filler/solver, not to the relay.
+        assertEq(token0.balanceOf(filler), solverBefore + 10 ether, "solver repaid");
         assertEq(_armedDeadline(), 0, "order cleared");
     }
 

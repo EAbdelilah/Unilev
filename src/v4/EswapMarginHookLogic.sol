@@ -46,7 +46,7 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
     using BalanceDeltaLibrary for BalanceDelta;
     using SafeERC20 for IERC20;
 
-    // ─── Types, errors, events, storage, constants ───────────────────────────
+    // â”€â”€â”€ Types, errors, events, storage, constants â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // All inherited from EswapMarginHookLogicStorage (single source of truth).
 
     modifier onlyRouter() {
@@ -64,9 +64,26 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
         _;
     }
 
+    error LogicManagerMismatch();
+    error LogicPriceFeedMismatch();
+
     constructor(IPoolManager _manager, IPriceFeedLogic _priceFeed, address _logic2, address _logic3)
         BaseHook(_manager)
     {
+        if (_logic2 == address(0) || _logic3 == address(0)) revert ZeroAddress();
+        if (_logic2 == _logic3) revert ZeroAddress();
+        if (address(EswapMarginHookLogic(payable(_logic2)).manager()) != address(_manager)) {
+            revert LogicManagerMismatch();
+        }
+        if (address(EswapMarginHookLogic(payable(_logic3)).manager()) != address(_manager)) {
+            revert LogicManagerMismatch();
+        }
+        if (address(EswapMarginHookLogic(payable(_logic2)).priceFeed()) != address(_priceFeed)) {
+            revert LogicPriceFeedMismatch();
+        }
+        if (address(EswapMarginHookLogic(payable(_logic3)).priceFeed()) != address(_priceFeed)) {
+            revert LogicPriceFeedMismatch();
+        }
         priceFeed = _priceFeed;
         logic2 = _logic2;
         logic3 = _logic3;
@@ -76,7 +93,7 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
     ///      Immutable, so it is a code constant and cannot be repointed at runtime.
     address internal immutable logic3;
 
-    // ─── External functions (called via delegatecall from hook) ────────────────
+    // â”€â”€â”€ External functions (called via delegatecall from hook) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // Close / liquidation / partial-liquidation / rebalance now live in
     // EswapMarginHookLogic2, routed via this contract's fallback.
 
@@ -134,7 +151,7 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
         rehypPrincipal[key.toId()][trader] = principalInt < 0 ? uint256(int256(-principalInt)) : 0;
     }
 
-    // ─── [P1#6] Yield-bearing insurance fund (LP staking) ─────────────────────
+    // â”€â”€â”€ [P1#6] Yield-bearing insurance fund (LP staking) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /**
      * @notice [P1#6] Stakes idle insurance claims as full-range LP liquidity in
@@ -200,8 +217,8 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
 
     /**
      * @notice [P1#6] Removes (all or part) of the insurance fund's staked LP
-     *         liquidity and credits the FULL removed value — principal plus any
-     *         accrued swap fees — back to `insuranceFund` as claim-backed funds.
+     *         liquidity and credits the FULL removed value â€” principal plus any
+     *         accrued swap fees â€” back to `insuranceFund` as claim-backed funds.
      */
     function insuranceUnstake(PoolKey calldata hookKey, uint128 liquidity) external {
         if (!_pmUnlocked()) {
@@ -262,7 +279,7 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
     function _availableForStake(Currency currency) internal view returns (uint256) {
         // [AUDIT MED-5] The cap is a live fraction of `insuranceFund`. If a
         // coverage draw down drops the fund below the already-staked principal,
-        // this returns 0 (no further staking) — the over-cap state is benign
+        // this returns 0 (no further staking) â€” the over-cap state is benign
         // because the staked principal physically lives in the LP band and is
         // credited back in full on unstake. New stakes are additionally guarded
         // by the `StakeCapExceeded` check in `insuranceStake`.
@@ -403,7 +420,7 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
         }
     }
 
-    // ─── [AUDIT F-08] Non-reverting payout surface ────────────────────────────
+    // â”€â”€â”€ [AUDIT F-08] Non-reverting payout surface â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /**
      * @notice Claims a payout that settlement could not deliver because the
@@ -471,7 +488,7 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
         } catch {}
     }
 
-    // ─── Internal helpers (same logic as EswapMarginHook) ─────────────────────
+    // â”€â”€â”€ Internal helpers (same logic as EswapMarginHook) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // _settle / _settlePartial / _unwindBand / _distributeRehypothecation /
     // _clearCollateralAccounting / _bandConsumed / _resolveUnwindPool and the
     // close/liquidation/rebalance engine now live in EswapMarginHookLogic2.
@@ -503,7 +520,7 @@ contract EswapMarginHookLogic is BaseHook, EswapMarginHookLogicStorage {
         PoolKey memory sk = standardPoolKeys[poolId];
         if (Currency.unwrap(sk.currency1) != address(0)) return sk;
         // [FIX M-9] When requireStandardPoolKey is set, a position must
-        // have a configured standard (deep) pool — no silent fallback to the
+        // have a configured standard (deep) pool â€” no silent fallback to the
         // hook's own accounting pool.
         if (requireStandardPoolKey) revert InvalidStandardPoolKey();
         return key;
@@ -698,24 +715,14 @@ function _isLong(PoolKey calldata key, Currency boughtCurrency) internal view re
     }
 
     function _checkV4SpotAgainstV3Twap(PoolKey calldata key) internal view {
-        // LIVE-MARKET GUARD (REDEPLOY-3, [FIX H-2]): compare the REAL V4 spot
-        // price of the EXECUTION venue — the configured standard (deep fill) pool
-        // — against the Chainlink-anchored TWAP ratio. The accounting (hook) pool
-        // is empty by design (slot0 frozen at init, never tracks the market), so
-        // it carries no honest spot: for accounting-only pairs the guard degrades
-        // to verifying the oracle is configured (requireTwapOracle) and otherwise
-        // passes — the accounting/liquidation path is oracle-anchored anyway via
-        // getAmountInUsd(). When a standard pool IS configured, its live slot0 is a
-        // genuine independent market read, so deviation > maxPriceSwingBps from the
-        // oracle TWAP (e.g. a flash-manipulated or stale fill venue) reverts the
-        // trade instead of silently executing against a bad price.
-        // [REDEPLOY-3b] The hook is deployable WITHOUT a price feed
-        // (priceFeed == address(0), e.g. a testnet with no Chainlink feeds and
-        // requireTwapOracle=false). A low-level call to address(0) returns EMPTY
-        // returndata, so an unguarded interface call would revert on ABI decode
-        // even though an absent oracle is tolerated when requireTwapOracle=false.
-        // _tryTwap treats the missing feed exactly like a zero TWAP: skipped when
-        // the oracle is not required, TwapNotConfigured when it is.
+        // LIVE-MARKET GUARD (REDEPLOY-3, [FIX H-2]) for the MULTI-POOL fill path.
+        // This copy runs from `registerMarginOpen`, i.e. only after the router has
+        // physically filled on the registered standard (deep) pool. The standard
+        // pool is therefore the execution venue and its live slot0 is the spot to
+        // check. (Single-pool opens swap directly on the caller's hook pool and are
+        // checked by the hook's own copy of this guard, [X-10].)
+        // [REDEPLOY-3b] Safe oracle read: missing feed/zero TWAP is tolerated only
+        // when requireTwapOracle is false.
         uint256 twap0 = _tryTwap(Currency.unwrap(key.currency0));
         uint256 twap1 = _tryTwap(Currency.unwrap(key.currency1));
         if (twap0 == 0 || twap1 == 0) {
@@ -725,8 +732,8 @@ function _isLong(PoolKey calldata key, Currency boughtCurrency) internal view re
 
         PoolKey memory execKey = standardPoolKeys[key.toId()];
         if (Currency.unwrap(execKey.currency1) == address(0)) {
-            // Accounting-only pool: no execution venue to protect; the frozen
-            // slot0 would false-positive on any real market move.
+            // Accounting-only pool: there is no standard fill venue, so nothing to
+            // compare here; the accounting/liquidation path is oracle-anchored.
             return;
         }
 
@@ -758,7 +765,7 @@ function _isLong(PoolKey calldata key, Currency boughtCurrency) internal view re
         }
     }
 
-    // ─── [EIP-170] Owner setters relocated from the hook to stay under the cap ──
+    // â”€â”€â”€ [EIP-170] Owner setters relocated from the hook to stay under the cap â”€â”€
     //      These run via delegatecall (shared storage), so `msg.sender`/`owner`
     //      resolve against the hook's storage. Re-declared events keep the same
     //      signature so `vm.expectEmit` against the hook still matches.

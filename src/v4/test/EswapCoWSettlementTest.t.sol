@@ -118,7 +118,8 @@ contract EswapCoWSettlementTest is BaseV4Test {
         o = CowOrder.Data({
             sellToken: address(token0),
             buyToken: address(token1),
-            receiver: address(0),
+            // [X-09] Venue-bound receiver: binds the signed order to this settlement.
+            receiver: address(settlement),
             sellAmount: margin,
             buyAmount: minOut,
             validTo: validTo,
@@ -173,7 +174,7 @@ contract EswapCoWSettlementTest is BaseV4Test {
                 COW_TYPE_HASH,
                 address(token0),
                 address(token1),
-                address(0),
+                address(settlement),
                 uint256(2 ether),
                 uint256(9 ether),
                 uint32(block.timestamp + 1000),
@@ -583,7 +584,7 @@ contract EswapCoWSettlementTest is BaseV4Test {
         bytes memory sig = _signEip712(order, traderPrivateKey);
 
         vm.expectRevert(
-            abi.encodeWithSelector(EswapCoWSettlement.ReceiverMismatch.selector, order.receiver, trader)
+            abi.encodeWithSelector(EswapCoWSettlement.ReceiverMismatch.selector, order.receiver, address(settlement))
         );
         settlement.fillOrder(order, CowSigning.Scheme.Eip712, sig, _params(5));
     }

@@ -25,9 +25,18 @@ contract ERC20Mock is ERC20 {
 
 contract PriceFeedMock is IPriceFeed {
     mapping(address => uint256) public prices;
+    /// @dev Optional separate TWAP quote (USD_18 per WHOLE token). `prices` is
+    ///      also used as a raw-unit quote by `getAmountInUsd`, so tests whose
+    ///      tokens have non-18 decimals must set the whole-token TWAP here or
+    ///      the decimal-gap normalization in `checkTwap` double-counts it.
+    mapping(address => uint256) public twapPrices;
 
     function setPrice(address token, uint256 price) external {
         prices[token] = price;
+    }
+
+    function setTwapPrice(address token, uint256 price) external {
+        twapPrices[token] = price;
     }
 
     function getAmountInUsd(address token, uint256 amount) external view override returns (uint256) {
@@ -35,6 +44,8 @@ contract PriceFeedMock is IPriceFeed {
     }
 
     function getTwapPrice(address token) external view override returns (uint256) {
+        uint256 twap = twapPrices[token];
+        if (twap > 0) return twap;
         return prices[token] > 0 ? prices[token] : 1e18;
     }
 }

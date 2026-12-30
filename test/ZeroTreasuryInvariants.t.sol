@@ -280,7 +280,8 @@ contract ZeroTreasuryInvariants is Test {
         CowOrder.Data memory order = CowOrder.Data({
             sellToken: UNICHAIN_USDC,
             buyToken: UNICHAIN_WETH,
-            receiver: address(0),
+            // [X-09] Venue-bound receiver: the signed order is fillable only here.
+            receiver: address(cow),
             sellAmount: margin,
             buyAmount: 0,
             validTo: uint32(block.timestamp + 15 minutes),
