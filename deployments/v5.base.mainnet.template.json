@@ -1,0 +1,26 @@
+﻿{
+  "network": "base-mainnet",
+  "chainId": 8453,
+  "releaseCommit": "<git-commit-hash>",
+  "governanceMultisig": "0xE7D59A5D58332c31CBFa10c728cF2042c94c7036",
+  "addresses": {
+    "poolManager": "0x498581fF718922c3f8e6A244956aF099B2652b2b",
+    "hook": "0x...",
+    "router": "0x...",
+    "routerExt": "0x...",
+    "quoter": "0x...",
+    "priceFeed": "0x...",
+    "flashVault": "0x...",
+    "liquidationKeeper": "0x...",
+    "cowSettlement": "0x...",
+    "timelock": "0xE7D59A5D58332c31CBFa10c728cF2042c94c7036"
+  },
+  "config": {
+    "requireTwapOracle": true,
+    "reserveFactorBps": 50,
+    "insuranceCoverageBps": 10000,
+    "maxPriceSwingBps": 800,
+    "defaultMaxLeverage": 5,
+    "liquidationRewardBps": 300
+  }
+}

@@ -11,6 +11,7 @@ import {PoolKey} from "../types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "../types/PoolId.sol";
 import {Currency} from "../types/Currency.sol";
 import {IPoolManager} from "../interfaces/IPoolManager.sol";
+import {IHooks} from "../interfaces/IHooks.sol";
 import {BalanceDelta, BalanceDeltaLibrary} from "../types/BalanceDelta.sol";
 import {EswapHookDeployLib} from "./EswapHookDeployLib.sol";
 
@@ -32,6 +33,9 @@ contract AtomicMarginHardeningManager is PoolManagerCallbackMock {
         override
         returns (BalanceDelta delta)
     {
+        if (key.hooks != address(0)) {
+            IHooks(key.hooks).beforeSwap(msg.sender, key, params, hookData);
+        }
         swapCalls.push(
             SwapCall({
                 key: key,
@@ -43,15 +47,18 @@ contract AtomicMarginHardeningManager is PoolManagerCallbackMock {
         if (nextDeltaIndex < nextDeltas.length) {
             delta = nextDeltas[nextDeltaIndex];
             nextDeltaIndex++;
-            return delta;
-        }
-        uint256 absIn = uint256(int256(params.amountSpecified < 0 ? -params.amountSpecified : params.amountSpecified));
-        int128 output = int128(uint128((absIn * 96) / 100));
-        int128 input = -int128(uint128(absIn));
-        if (params.zeroForOne) {
-            delta = BalanceDeltaLibrary.toBalanceDelta(input, output);
         } else {
-            delta = BalanceDeltaLibrary.toBalanceDelta(output, input);
+            uint256 absIn = uint256(int256(params.amountSpecified < 0 ? -params.amountSpecified : params.amountSpecified));
+            int128 output = int128(uint128((absIn * 96) / 100));
+            int128 input = -int128(uint128(absIn));
+            if (params.zeroForOne) {
+                delta = BalanceDeltaLibrary.toBalanceDelta(input, output);
+            } else {
+                delta = BalanceDeltaLibrary.toBalanceDelta(output, input);
+            }
+        }
+        if (key.hooks != address(0)) {
+            IHooks(key.hooks).afterSwap(msg.sender, key, params, delta, hookData);
         }
     }
 }

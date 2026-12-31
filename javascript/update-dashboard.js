@@ -23,6 +23,22 @@ require('dotenv').config({ path: path.join(__dirname, '../.env') });
 
 const projectRoot = path.join(__dirname, '..');
 
+// V5 release naming compatibility: allow V5_* env vars to feed the existing V4_* dashboard keys.
+for (const [v5, v4] of Object.entries({
+    V5_HOOK_ADDRESS: 'V4_HOOK_ADDRESS',
+    V5_ROUTER_ADDRESS: 'V4_ROUTER_ADDRESS',
+    V5_ROUTER_EXT_ADDRESS: 'V4_ROUTER_EXT_ADDRESS',
+    V5_PRICEFEED_ADDRESS: 'V4_PRICEFEED_ADDRESS',
+    V5_KEEPER_ADDRESS: 'V4_KEEPER_ADDRESS',
+    V5_ADAPTER_ADDRESS: 'V4_ADAPTER_ADDRESS',
+    V5_QUOTER_ADDRESS: 'V4_QUOTER_ADDRESS',
+    V5_SETTLEMENT_ADDRESS: 'V4_SETTLEMENT_ADDRESS',
+    V5_COW_SETTLEMENT_ADDRESS: 'V4_COW_SETTLEMENT_ADDRESS',
+    V5_TIMELOCK_ADDRESS: 'V4_TIMELOCK_ADDRESS',
+})) {
+    if (!process.env[v4] && process.env[v5]) process.env[v4] = process.env[v5];
+}
+
 // Next.js reads `.env.local` ahead of `.env`, so that is the file that must be
 // authoritative. The previous version wrote `.env`, which silently loses to any
 // stale `.env.local` a developer already had on disk.
@@ -161,6 +177,7 @@ const envVars = [
     { key: 'V4_ADAPTER_ADDRESS', target: 'NEXT_PUBLIC_V4_ADAPTER_ADDRESS' },
     { key: 'V4_QUOTER_ADDRESS', target: 'NEXT_PUBLIC_V4_QUOTER_ADDRESS' },
     { key: 'V4_SETTLEMENT_ADDRESS', target: 'NEXT_PUBLIC_V4_SETTLEMENT_ADDRESS' },
+    { key: 'V4_COW_SETTLEMENT_ADDRESS', target: 'NEXT_PUBLIC_V4_COW_SETTLEMENT_ADDRESS' },
     { key: 'V4_TIMELOCK_ADDRESS', target: 'NEXT_PUBLIC_V4_TIMELOCK_ADDRESS' },
     { key: 'V4_ROUTER_TIMELOCK_ADDRESS', target: 'NEXT_PUBLIC_V4_ROUTER_TIMELOCK_ADDRESS' },
     { key: 'V4_SOLVER_ADDRESS', target: 'NEXT_PUBLIC_V4_SOLVER_ADDRESS' },

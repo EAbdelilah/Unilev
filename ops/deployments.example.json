@@ -1,0 +1,10 @@
+{
+  "RPC_URL": "https://mainnet.base.org",
+  "HOOK_ADDRESS": "0x...",
+  "FLASH_VAULT_ADDRESS": "0x...",
+  "LIQUIDATION_KEEPER_ADDRESS": "0x...",
+  "ROUTER_EXT_ADDRESS": "0x...",
+  "PRICE_FEED_ADDRESS": "0x...",
+  "TOKEN_ADDRESS": "0x...",
+  "GOVERNANCE_MULTISIG": "0xE7D59A5D58332c31CBFa10c728cF2042c94c7036"
+}

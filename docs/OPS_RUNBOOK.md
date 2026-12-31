@@ -74,10 +74,18 @@
 - Before enabling a new pool/token: set TWAP/oracle, allowlist borrow token, confirm decimals, run smoke open/close/liquidate on fork.
 - After deploy/upgrade: run config verification script; confirm no EOA admin/treasury; record addresses.
 
-## 6) Minimum go-live checklist
+## 6) Repo artifacts
+- docs/OPS_RUNBOOK.md (this runbook)
+- ops/monitor.js (health/alert monitor, exit code 2 on critical)
+- ops/liquidationKeeper.js (liquidation keeper loop, DRY_RUN default)
+- ops/.env.example (config template)
+- Trigger/withdraw-queue/JIT-solver keepers: implement per deployment using the same env/key pattern; wire to EswapRouterExt trigger/JIT functions and hook payout-credit events.
+
+## 7) Minimum go-live checklist
 - [ ] `forge test --via-ir` green on release commit; adversarial tests included.
 - [ ] External audit complete; findings remediated.
 - [ ] Timelock/multisig owns all admin/treasury; deployer has no control.
 - [ ] Keepers running (liq/trigger/withdraw/solver) with alerts.
 - [ ] Dashboards/alerts for bad debt, insurance, vault, oracle, pause, settlement failures.
 - [ ] Pause/incident drill completed; keys stored/rotated; trusted reporter appointed.
+
