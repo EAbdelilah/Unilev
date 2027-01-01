@@ -13,24 +13,25 @@ import {IPoolManager} from "../src/v4/interfaces/IPoolManager.sol";
 import {HookMiner} from "./v4/HookMiner.sol";
 
 import {EswapRouter} from "../src/v4/EswapRouter.sol";
-import {EswapRouterExt, EswapRouterExtLib, IPriceFeedForTrigger} from "../src/v4/EswapRouterExt.sol";
-import {EswapMarginLib} from "../src/v4/EswapMarginLib.sol";
+import {EswapRouterExt, IPriceFeedForTrigger} from "../src/v4/EswapRouterExt.sol";
 import {EswapLeverageQuoter} from "../src/v4/EswapLeverageQuoter.sol";
 import {PriceFeed} from "../src/v4/PriceFeed.sol";
 
 /// @notice Fresh V5 protocol deployment (new protocol / hardened bytecode).
 ///         Build/run with FOUNDRY_PROFILE=deploy so EswapMarginHook fits EIP-170.
-///         Pass --libraries (one flag per library) with the deterministic CREATE2
-///         library addresses below so `type(EswapMarginHook).creationCode` matches
-///         the mined hook salt:
+///         Stage 1 (NO --libraries): scripts/DeployV5Libraries.s.sol predeploys the
+///         two external libraries via CREATE2 at the deterministic addresses below.
+///         Stage 2: pass --libraries (one flag per library) so
+///         `type(EswapMarginHook).creationCode` is linked to those addresses and
+///         matches the mined hook salt:
 ///           --libraries "src/v4/EswapMarginLib.sol:EswapMarginLib:0x22a72b3053b476fFaFF1203c6EA794AC46eCE736" --libraries "src/v4/EswapRouterExt.sol:EswapRouterExtLib:0x1213A85d40101049f7ad5EbA39088b56AF54ff6f"
 ///         Dry-run:   FOUNDRY_PROFILE=deploy forge script scripts/DeployV5Fresh.s.sol:DeployV5Fresh <libraries> --rpc-url $BASE_RPC_URL
 ///         Broadcast: FOUNDRY_PROFILE=deploy forge script scripts/DeployV5Fresh.s.sol:DeployV5Fresh <libraries> --rpc-url $BASE_RPC_URL --broadcast --verify
 contract DeployV5Fresh is Script {
     address constant CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
     address constant BASE_POOL_MANAGER = 0x498581fF718922c3f8e6A244956aF099B2652b2b;
-    bytes32 constant MARGIN_LIB_SALT = keccak256("eswap.v5.marginlib");
-    bytes32 constant EXT_LIB_SALT = keccak256("eswap.v5.routerExtLib");
+    address constant MARGIN_LIB = 0x22a72b3053b476fFaFF1203c6EA794AC46eCE736;
+    address constant EXT_LIB = 0x1213A85d40101049f7ad5EbA39088b56AF54ff6f;
 
     function run() external {
         uint256 pk = vm.envUint("DEPLOYER_PRIVATE_KEY");
@@ -49,9 +50,10 @@ contract DeployV5Fresh is Script {
 
         vm.startBroadcast(pk);
 
-        // Deterministic CREATE2 libraries (must match the --libraries addresses).
-        _deployLibrary(CREATE2_DEPLOYER, MARGIN_LIB_SALT, type(EswapMarginLib).creationCode, "EswapMarginLib");
-        _deployLibrary(CREATE2_DEPLOYER, EXT_LIB_SALT, type(EswapRouterExtLib).creationCode, "EswapRouterExtLib");
+        // Libraries must be predeployed by DeployV5Libraries (stage 1, no --libraries),
+        // so their CREATE2 addresses match the --libraries flags used here.
+        _assertLibrary(MARGIN_LIB, "EswapMarginLib");
+        _assertLibrary(EXT_LIB, "EswapRouterExtLib");
 
         PriceFeed priceFeed = new PriceFeed();
         EswapMarginHookLogic2 logic2 =
@@ -120,16 +122,8 @@ contract DeployV5Fresh is Script {
         console2.log("Treasury(target):", treasury);
     }
 
-    function _deployLibrary(address deployer, bytes32 salt, bytes memory initCode, string memory label) internal {
-        bytes32 initHash = keccak256(initCode);
-        address expected = address(
-            uint160(uint256(keccak256(abi.encodePacked(bytes1(0xff), deployer, salt, initHash))))
-        );
-        if (expected.code.length == 0) {
-            (bool ok, bytes memory ret) = deployer.call{gas: 1_500_000}(abi.encodePacked(salt, initCode));
-            require(ok && ret.length == 20 && address(uint160(bytes20(ret))) == expected, string.concat(label, ": create2 failed"));
-        }
-        require(expected.code.length > 0, string.concat(label, ": not deployed"));
+    function _assertLibrary(address expected, string memory label) internal view {
+        require(expected.code.length > 0, string.concat(label, ": run scripts/DeployV5Libraries.s.sol first"));
         console2.log(label, expected);
     }
 }

@@ -17,7 +17,7 @@ Release commit: `release/v5-hardening-rc2`, tag `v5.0.0-rc2`
 ## RC2 delta from RC1
 - `src/v4/EswapRouterExt.sol`: 1x spot (`spotSwapExactInput`, `quoteSpotExactInput`, `fillSpotIntent`, `setSpotSwapFee`, `hashSpotIntent`, `usedSpotIntentNonce`), custom errors, native refund/payout routing, ECDSA/ERC-1271, nonce/deadline/slippage/pause/FoT guards; `EswapRouterExtLib` extracted to stay under EIP-170.
 - `src/v4/test/EswapSpotSwapTest.t.sol`: 19 functional/adversarial spot and intent tests.
-- `scripts/DeployV5Fresh.s.sol`: predeploys deterministic CREATE2 `EswapMarginLib` (`0x22a72b3053b476fFaFF1203c6EA794AC46eCE736`) and `EswapRouterExtLib` (`0x1213A85d40101049f7ad5EbA39088b56AF54ff6f`), mines hook salt, wires 1x spot fee/treasury (5 bps / `0xE7D59A5D58332c31CBFa10c728cF2042c94c7036`), 2-step ownership handoff.
+- `scripts/DeployV5Libraries.s.sol` + `scripts/DeployV5Fresh.s.sol`: two-stage fresh deploy with deterministic CREATE2 `EswapMarginLib` (`0x22a72b3053b476fFaFF1203c6EA794AC46eCE736`) and `EswapRouterExtLib` (`0x1213A85d40101049f7ad5EbA39088b56AF54ff6f`), hook salt mining, 1x spot fee/treasury (5 bps / `0xE7D59A5D58332c31CBFa10c728cF2042c94c7036`), 2-step ownership handoff.
 - `scripts/v4/HookMiner.sol`, `scripts/v4/mine-hook-salt.cjs` (replaces ESM-broken `.js`).
 - `dashboard/src/abis/*.json`: synced from current artifacts via `node javascript/update-dashboard.js`; dashboard production build passes.
 - `docs/V5_SPOT_INTEGRATION.md`, `docs/OPS_RUNBOOK.md`, `docs/RISK_PARAMS.md`, `ops/monitor.js`, `ops/.env.example`.
@@ -35,8 +35,15 @@ Release commit: `release/v5-hardening-rc2`, tag `v5.0.0-rc2`
 | EswapLeverageQuoter | out-deploy (runs=1) | 65507 | 70EABC3B32BDA5057A5D4DE4F69D6FEB73369C3E74536B48CB7DB382A1F03113 | out-deploy/EswapLeverageQuoter.sol/EswapLeverageQuoter.json |
 | PriceFeed | out-deploy (runs=1) | 49859 | 1496B9A047CC3D25312A9AEA74AFDBFB39B68FAB0F992A036421E1552371B7DF | out-deploy/PriceFeed.sol/PriceFeed.json |
 
-## Deploy command (exact library flags)
+## Deploy commands (two-stage; exact library flags)
 ```bash
+# Stage 1: predeploy libraries WITHOUT --libraries (metadata hash changes otherwise)
+FOUNDRY_PROFILE=deploy forge script scripts/DeployV5Libraries.s.sol:DeployV5Libraries \
+  --rpc-url "$BASE_RPC_URL"
+
+# Stage 2: protocol deploy linked to the predeployed libraries
+# (clear stale HOOK_SALT in .env / env: export HOOK_SALT=0x000...0 to auto-mine,
+#  or set a salt mined for the actual deployer EOA via scripts/v4/mine-hook-salt.cjs)
 FOUNDRY_PROFILE=deploy forge script scripts/DeployV5Fresh.s.sol:DeployV5Fresh \
   --libraries 'src/v4/EswapMarginLib.sol:EswapMarginLib:0x22a72b3053b476fFaFF1203c6EA794AC46eCE736' \
   --libraries 'src/v4/EswapRouterExt.sol:EswapRouterExtLib:0x1213A85d40101049f7ad5EbA39088b56AF54ff6f' \
