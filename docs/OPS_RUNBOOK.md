@@ -31,6 +31,12 @@
 - Run: solver listens for intents/quotes; signs EIP-712 consent; executes atomically; never attach stray ETH to ERC20-input calls (router/ext now refund, but treat as bug to avoid).
 - Safety: enforce minProfit/slippage/oracle bounds off-chain too; cap notional; monitor revert rate.
 
+### 1x spot / aggregator / AI-agent flow
+- Plain AMM swap with no margin, debt, or position accounting: `EswapRouterExt.spotSwapExactInput`, `quoteSpotExactInput`, and EIP-712 / ERC-1271 `fillSpotIntent`.
+- Fee: `spotSwapFeeBps` (default 5 bps, owner-only cap 100 bps) charged on input, paid to `spotFeeTreasury`. Quote through `quoteSpotExactInput(router.standardPoolKey(poolId), zeroForOne, amountIn)`.
+- `fillSpotIntent` authorization: `i.payer`, `router.registeredSolvers(msg.sender)`, or `router.executorWhitelist(msg.sender)`; ECDSA or ERC-1271 signature from `i.payer`; per-payer `nonce` replay guard; deadline and `minAmountOut` enforced. Delegated native-input intents are rejected (`SpotNativeIntentDelegationUnsupported`) — payer must submit native themselves.
+- Fee-on-transfer input tokens are rejected (`SpotFoTUnsupported`). Hook emergency pause halts plain mode too.
+
 ## 3) Monitoring & alerts (page on)
 
 | Signal | Source | Alert when |
@@ -74,14 +80,21 @@
 - Before enabling a new pool/token: set TWAP/oracle, allowlist borrow token, confirm decimals, run smoke open/close/liquidate on fork.
 - After deploy/upgrade: run config verification script; confirm no EOA admin/treasury; record addresses.
 
-## 6) Repo artifacts
+## 6) Fresh V5 deployment (hardened bytecode)
+- Build with `FOUNDRY_PROFILE=deploy` (default profile's `EswapMarginHook` is 174 B over EIP-170; deploy profile ships 24,126 B).
+- One-shot deploy: `scripts/DeployV5Fresh.s.sol:DeployV5Fresh` (predeploys `EswapMarginLib`/`EswapRouterExtLib` at deterministic CREATE2 addresses, mines hook salt via `scripts/v4/HookMiner.sol`, calls `setSpotSwapFee` and `setTriggerPriceFeed`, starts 2-step ownership handoff to `TIMELOCK_ADMIN`). Pass the matching `--libraries` flags so `type(EswapMarginHook).creationCode` is linked to the predeployed library:
+  `--libraries "src/v4/EswapMarginLib.sol:EswapMarginLib:0x22a72b3053b476fFaFF1203c6EA794AC46eCE736" --libraries "src/v4/EswapRouterExt.sol:EswapRouterExtLib:0x1213A85d40101049f7ad5EbA39088b56AF54ff6f"`
+- Off-chain salt helper: `node scripts/v4/mine-hook-salt.cjs <poolManager> <priceFeed> <logic1> <logic2> <initialOwner> [marginLibAddr]` (defaults to the deterministic `EswapMarginLib` address above).
+- After broadcast: `scripts/PostDeployV5.s.sol`, `scripts/VerifyV5Config.s.sol`, `node ops/sync-from-deploy.js ...`, `node javascript/update-dashboard.js`, then `cd dashboard && npm run build`.
+
+## 7) Repo artifacts
 - docs/OPS_RUNBOOK.md (this runbook)
 - ops/monitor.js (health/alert monitor, exit code 2 on critical)
 - ops/liquidationKeeper.js (liquidation keeper loop, DRY_RUN default)
 - ops/.env.example (config template)
 - Trigger/withdraw-queue/JIT-solver keepers: implement per deployment using the same env/key pattern; wire to EswapRouterExt trigger/JIT functions and hook payout-credit events.
 
-## 7) Minimum go-live checklist
+## 8) Minimum go-live checklist
 - [ ] `forge test --via-ir` green on release commit; adversarial tests included.
 - [ ] External audit complete; findings remediated.
 - [ ] Timelock/multisig owns all admin/treasury; deployer has no control.

@@ -24,6 +24,10 @@ const FEED_ABI = [
   "function getAmountInUsd(address token, uint256 amount) view returns (uint256)",
   "function getTwapPrice(address token) view returns (uint256)",
 ];
+const EXT_ABI = [
+  "function spotSwapFeeBps() view returns (uint16)",
+  "function spotFeeTreasury() view returns (address)",
+];
 
 async function main() {
   const rpc = process.env.RPC_URL;
@@ -33,6 +37,7 @@ async function main() {
   const hookAddr = process.env.HOOK_ADDRESS;
   const vaultAddr = process.env.FLASH_VAULT_ADDRESS;
   const feedAddr = process.env.PRICE_FEED_ADDRESS;
+  const extAddr = process.env.ROUTER_EXT_ADDRESS;
   let critical = false;
   const alerts = [];
 
@@ -75,6 +80,19 @@ async function main() {
     }
   } else {
     console.log("skip oracle checks (PRICE_FEED_ADDRESS/TOKEN_ADDRESS missing)");
+  }
+
+  if (extAddr) {
+    const ext = new ethers.Contract(extAddr, EXT_ABI, provider);
+    const [feeBps, treasury] = await Promise.all([ext.spotSwapFeeBps(), ext.spotFeeTreasury()]);
+    console.log(JSON.stringify({ routerExt: extAddr, spotSwapFeeBps: Number(feeBps), spotFeeTreasury: treasury }));
+    if (feeBps > 100) { critical = true; alerts.push(`CRITICAL spotSwapFeeBps>100 ext=${extAddr} feeBps=${feeBps}`); }
+    const expectedTreasury = process.env.EXPECTED_SPOT_TREASURY;
+    if (expectedTreasury && treasury.toLowerCase() !== expectedTreasury.toLowerCase()) {
+      alerts.push(`WARN spotFeeTreasury changed ext=${extAddr} treasury=${treasury}`);
+    }
+  } else {
+    console.log("skip routerExt checks (ROUTER_EXT_ADDRESS missing)");
   }
 
   for (const a of alerts) console.error("ALERT:", a);

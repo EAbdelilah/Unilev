@@ -19,6 +19,7 @@ This is an operator checklist. Values must be confirmed on-chain (timelock/multi
 | `defaultMaxLeverage` | 5 | start low (2-5) on mainnet canary | per-pool override via `setMaxLeverageForPool` |
 | `minCollateralUsd` | contract-configured | set >= dust threshold (e.g. $10-$100) | blocks dust/grief positions |
 | `LIQUIDATION_REWARD_BPS` | 300 (3%, **code constant**) | accept or change code+redeploy | not runtime-configurable |
+| `spotSwapFeeBps` (1x spot, `EswapRouterExt`) | 5 (0.05%), hard cap 100 (1.00%) | keep 5 bps at launch | owner-only `setSpotSwapFee(feeBps, treasury)`; fee paid in input token to `spotFeeTreasury` (`0xE7D59A5D58332c31CBFa10c728cF2042c94c7036`) |
 | Borrow token allowlist | owner-configured | allowlist only vetted tokens | avoid fee-on-transfer/weird ERC20s unless audited |
 | Oracle staleness / TWAP window | oracle-specific | Chainlink staleness + TWAP required | set feeds via price feed config; verify freshness |
 

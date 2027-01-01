@@ -1523,6 +1523,19 @@
     },
     {
       "type": "function",
+      "name": "pendingOwner",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "address",
+          "internalType": "address"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
       "name": "positionCollateralUSD",
       "inputs": [
         {
@@ -2651,6 +2664,11 @@
     {
       "type": "error",
       "name": "PositionNotLiquidatable",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "PositionOpensLiquidatable",
       "inputs": []
     },
     {

@@ -57,6 +57,87 @@ interface IEswapTriggerHookRead {
 }
 
 /**
+ * @title EswapRouterExtLib
+ * @notice Stateless signature & oracle/quoter math extracted from EswapRouterExt
+ *         to keep EswapRouterExt well below the 24,576-byte EIP-170 limit.
+ */
+library EswapRouterExtLib {
+    using PoolIdLibrary for PoolKey;
+
+    error JitOraclePriceUnavailable();
+    error TriggerPriceUnavailable();
+
+    function isValidSignature(address expectedSigner, bytes32 digest, bytes memory signature)
+        public
+        view
+        returns (bool)
+    {
+        if (expectedSigner == address(0)) return false;
+        (address recovered, ECDSA.RecoverError err,) = ECDSA.tryRecover(digest, signature);
+        if (err == ECDSA.RecoverError.NoError && recovered == expectedSigner) return true;
+        return expectedSigner.code.length > 0
+            && SignatureChecker.isValidERC1271SignatureNow(expectedSigner, digest, signature);
+    }
+
+    function quoteStandardFill(
+        address manager,
+        PoolKey memory standardPoolKey,
+        bool zeroForOne,
+        uint256 notional,
+        uint256 discountBps
+    ) public view returns (uint256 output, bool computable) {
+        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(
+            RealIPoolManager(manager), RealPoolId.wrap(PoolId.unwrap(standardPoolKey.toId()))
+        );
+        if (sqrtPriceX96 == 0) return (0, false);
+        if (zeroForOne) {
+            output = FullMath.mulDiv(notional, uint256(sqrtPriceX96), 1 << 96);
+            output = FullMath.mulDiv(output, uint256(sqrtPriceX96), 1 << 96);
+        } else {
+            uint256 temp = FullMath.mulDiv(notional, 1 << 96, uint256(sqrtPriceX96));
+            output = FullMath.mulDiv(temp, 1 << 96, uint256(sqrtPriceX96));
+        }
+        output = (output * (10_000 - discountBps)) / 10_000;
+        return (output, true);
+    }
+
+    function computeMarketPrice18(IPriceFeedForTrigger feed, PoolKey calldata key) public view returns (uint256) {
+        address token0 = Currency.unwrap(key.currency0);
+        address token1 = Currency.unwrap(key.currency1);
+        uint256 price0 = feed.getAmountInUsd(token0, 10 ** _tokenDecimals(token0));
+        uint256 price1 = feed.getAmountInUsd(token1, 10 ** _tokenDecimals(token1));
+        if (price0 == 0 || price1 == 0) revert TriggerPriceUnavailable();
+        return FullMath.mulDiv(price0, 1e18, price1);
+    }
+
+    function jitOracleBounds(
+        IPriceFeedForTrigger feed,
+        Currency input,
+        Currency output,
+        uint256 inputAmount,
+        uint256 leniency,
+        uint256 ceilingBps
+    ) public view returns (uint256 minOutput, uint256 maxOutput) {
+        if (address(feed) == address(0) || leniency == 0) revert JitOraclePriceUnavailable();
+        address inToken = Currency.unwrap(input);
+        address outToken = Currency.unwrap(output);
+        uint256 priceIn = feed.getAmountInUsd(inToken, 10 ** _tokenDecimals(inToken));
+        uint256 priceOut = feed.getAmountInUsd(outToken, 10 ** _tokenDecimals(outToken));
+        if (priceIn == 0 || priceOut == 0) revert JitOraclePriceUnavailable();
+
+        uint256 inputUsd = feed.getAmountInUsd(inToken, inputAmount);
+        uint256 fairOutput = FullMath.mulDiv(inputUsd, 10 ** _tokenDecimals(outToken), priceOut);
+        minOutput = FullMath.mulDiv(fairOutput, 10000 - leniency, 10000);
+        maxOutput = FullMath.mulDiv(fairOutput, 10000 + ceilingBps, 10000);
+    }
+
+    function _tokenDecimals(address token) private view returns (uint8 d) {
+        (bool ok, bytes memory ret) = token.staticcall(abi.encodeWithSignature("decimals()"));
+        d = (ok && ret.length >= 32) ? uint8(uint256(abi.decode(ret, (uint256)))) : 18;
+    }
+}
+
+/**
  * @title EswapRouterExt
  * @notice Companion to [EswapRouter] for the OFF-CORE execution surfaces that
  *         pushed the router past EIP-170 (24,576-byte contract code limit):
@@ -105,7 +186,8 @@ contract EswapRouterExt is Ownable2Step {
     enum CallType {
         CLOSE,
         ATOMIC_MARGIN,
-        JIT_SPOT
+        JIT_SPOT,
+        SPOT_SWAP
     }
 
     // M-2: ERC-7683 nonce consumption
@@ -115,6 +197,20 @@ contract EswapRouterExt is Ownable2Step {
     mapping(address => bool) public jitApprovedSwappers;
     // [AUDIT S9-H01] Solver-consent nonce replay protection for JIT fills.
     mapping(address => mapping(uint256 => bool)) public usedJitSolverNonce;
+
+    // 1x spot swap fee (router-level, explicit). Charged on input amount.
+    uint16 public spotSwapFeeBps = 5; // default 0.05%
+    address public spotFeeTreasury = 0xE7D59A5D58332c31CBFa10c728cF2042c94c7036;
+    uint16 public constant MAX_SPOT_SWAP_FEE_BPS = 100; // 1.00% hard cap
+
+    event SpotSwapFeeConfigSet(uint16 feeBps, address treasury);
+    event SpotSwapExecuted(address indexed sender, address indexed recipient, PoolId indexed poolId, bool zeroForOne, uint256 amountIn, uint256 amountOut, uint256 fee);
+
+    error SpotZeroAmount();
+    error SpotZeroTreasury();
+    error SpotSlippage();
+    error SpotNativeIntentDelegationUnsupported();
+    error SpotFoTUnsupported();
 
     // [AUDIT HIGH-2] JIT fill-price floor. `JITSpotParams.minSolverOutput` is
     // useless as a guard: `executeJITSpotSwap` forces the caller to be the
@@ -168,22 +264,9 @@ contract EswapRouterExt is Ownable2Step {
         view
         returns (uint256 minOutput, uint256 maxOutput)
     {
-        if (address(triggerPriceFeed) == address(0)) revert JitOraclePriceUnavailable();
-
-        address inToken = Currency.unwrap(input);
-        address outToken = Currency.unwrap(output);
-        uint256 priceIn = triggerPriceFeed.getAmountInUsd(inToken, 10 ** _tokenDecimals(inToken));
-        uint256 priceOut = triggerPriceFeed.getAmountInUsd(outToken, 10 ** _tokenDecimals(outToken));
-        if (priceIn == 0 || priceOut == 0) revert JitOraclePriceUnavailable();
-
-        uint256 leniency = jitOracleFloorLeniencyBps;
-        if (leniency == 0) revert JitOraclePriceUnavailable();
-
-        uint256 inputUsd = triggerPriceFeed.getAmountInUsd(inToken, inputAmount);
-        // Oracle-implied fair output, in output-token units.
-        uint256 fairOutput = FullMath.mulDiv(inputUsd, 10 ** _tokenDecimals(outToken), priceOut);
-        minOutput = FullMath.mulDiv(fairOutput, 10000 - leniency, 10000);
-        maxOutput = FullMath.mulDiv(fairOutput, 10000 + JIT_ORACLE_CEILING_PREMIUM_BPS, 10000);
+        return EswapRouterExtLib.jitOracleBounds(
+            triggerPriceFeed, input, output, inputAmount, jitOracleFloorLeniencyBps, JIT_ORACLE_CEILING_PREMIUM_BPS
+        );
     }
 
     // ─── [P0#2] Signed limit / stop-loss TriggerOrder ────────────────────────
@@ -326,6 +409,11 @@ error NativePayoutFailed();
     bytes32 public constant JIT_SPOT_TYPEHASH = keccak256(
         "JITSpotConsent(bytes32 poolId,bool zeroForOne,int256 amountSpecified,address solver,uint256 solverOutput,uint256 minSolverOutput,address swapper,uint256 deadline,uint256 nonce)"
     );
+
+    bytes32 public constant SPOT_INTENT_TYPEHASH = keccak256(
+        "SpotIntent(bytes32 poolId,bool zeroForOne,uint256 amountIn,uint256 minAmountOut,address payer,address recipient,uint256 deadline,uint256 nonce)"
+    );
+    mapping(address => mapping(uint256 => bool)) public usedSpotIntentNonce;
 
     // ─── JIT / atomic types ──────────────────────────────────────────────────
 
@@ -491,17 +579,7 @@ error NativePayoutFailed();
     ///      Reverts when either leg's feed is missing (0 USD value) so a fake
     ///      "below trigger" can never fire a stop-loss on an unavailable oracle.
     function _computeMarketPrice18(PoolKey calldata key) internal view returns (uint256) {
-        address token0 = Currency.unwrap(key.currency0);
-        address token1 = Currency.unwrap(key.currency1);
-        uint256 price0 = triggerPriceFeed.getAmountInUsd(token0, 10 ** _tokenDecimals(token0));
-        uint256 price1 = triggerPriceFeed.getAmountInUsd(token1, 10 ** _tokenDecimals(token1));
-        if (price0 == 0 || price1 == 0) revert TriggerPriceUnavailable();
-        return FullMath.mulDiv(price0, 1e18, price1);
-    }
-
-    function _tokenDecimals(address token) internal view returns (uint8 d) {
-        (bool ok, bytes memory ret) = token.staticcall(abi.encodeWithSignature("decimals()"));
-        d = (ok && ret.length >= 32) ? uint8(uint256(abi.decode(ret, (uint256)))) : 18;
+        return EswapRouterExtLib.computeMarketPrice18(triggerPriceFeed, key);
     }
 
     // ─── JIT spot ────────────────────────────────────────────────────────────
@@ -511,6 +589,15 @@ error NativePayoutFailed();
     ///         matched input/output).
     function setJitApprovedSwapper(address swapper, bool approved) external onlyOwner {
         jitApprovedSwappers[swapper] = approved;
+    }
+
+    /// @notice Configure 1x spot swap fee (capped). Treasury receives the fee.
+    function setSpotSwapFee(uint16 feeBps, address treasuryAddr) external onlyOwner {
+        if (feeBps > MAX_SPOT_SWAP_FEE_BPS) revert BpsTooHigh();
+        if (feeBps > 0 && treasuryAddr == address(0)) revert SpotZeroTreasury();
+        spotSwapFeeBps = feeBps;
+        spotFeeTreasury = treasuryAddr;
+        emit SpotSwapFeeConfigSet(feeBps, treasuryAddr);
     }
 
     /// @dev `payable` so a native-INPUT pair can fund the input leg: the
@@ -612,25 +699,9 @@ error NativePayoutFailed();
         view
         returns (uint256 output, bool computable)
     {
-        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(
-            RealIPoolManager(address(manager)), RealPoolId.wrap(PoolId.unwrap(standardPoolKey.toId()))
+        return EswapRouterExtLib.quoteStandardFill(
+            address(manager), standardPoolKey, zeroForOne, notional, router.QUOTE_EXECUTION_DISCOUNT_BPS()
         );
-        if (sqrtPriceX96 == 0) return (0, false);
-        if (zeroForOne) {
-            // outputUnits = inputUnits * (sqrtPriceX96^2) / 2^192
-            output = FullMath.mulDiv(notional, uint256(sqrtPriceX96), 1 << 96);
-            output = FullMath.mulDiv(output, uint256(sqrtPriceX96), 1 << 96);
-        } else {
-            // outputUnits = inputUnits * 2^192 / (sqrtPriceX96^2)
-            uint256 temp = FullMath.mulDiv(notional, 1 << 96, uint256(sqrtPriceX96));
-            output = FullMath.mulDiv(temp, 1 << 96, uint256(sqrtPriceX96));
-        }
-        // [FIX] Mirror the canonical quoter discount exactly. Previously hardcoded
-        // to 0.1% (9990/10000) while `EswapRouter.quoteExactInput` used 1%
-        // (QUOTE_EXECUTION_DISCOUNT_BPS), so the venue selector over-estimated the
-        // standard pool and mis-routed winners to the (worse) standard venue.
-        output = (output * (10_000 - router.QUOTE_EXECUTION_DISCOUNT_BPS())) / 10_000;
-        return (output, true);
     }
 
     // ─── ERC-7683 ────────────────────────────────────────────────────────────
@@ -660,14 +731,7 @@ error NativePayoutFailed();
         view
         returns (bool)
     {
-        if (expectedSigner == address(0)) return false;
-        // [AUDIT S12-14] Try canonical ECDSA recovery first so EIP-7702-delegated
-        // EOAs (`code.length > 0`) still validate with their EOA key, then fall
-        // back to ERC-1271 for contract wallets.
-        (address recovered, ECDSA.RecoverError err,) = ECDSA.tryRecover(digest, signature);
-        if (err == ECDSA.RecoverError.NoError && recovered == expectedSigner) return true;
-        return expectedSigner.code.length > 0
-            && SignatureChecker.isValidERC1271SignatureNow(expectedSigner, digest, signature);
+        return EswapRouterExtLib.isValidSignature(expectedSigner, digest, signature);
     }
 
     /**
@@ -797,6 +861,10 @@ error NativePayoutFailed();
             (, JITSpotParams memory params, uint256 ethAttached, bytes memory solverSignature) =
                 abi.decode(data, (CallType, JITSpotParams, uint256, bytes));
             return _jitSpotCallback(params, ethAttached, solverSignature);
+        } else if (callType == CallType.SPOT_SWAP) {
+            (, SpotSwapParams memory p, address payer, address ethRefundTo, uint256 ethAttached) =
+                abi.decode(data, (CallType, SpotSwapParams, address, address, uint256));
+            return _spotSwapCallback(p, payer, ethRefundTo, ethAttached);
         }
         return "";
     }
@@ -1002,5 +1070,167 @@ error NativePayoutFailed();
         router.extClearJITDelta(address(params.key.hooks), input, params.solver, inputAmount);
 
         return "";
+    }
+
+    // --- 1x Spot Swap (plain AMM, no margin) --------------------------------
+
+    struct SpotSwapParams {
+        PoolKey key;
+        bool zeroForOne;
+        uint256 amountIn;
+        uint256 minAmountOut;
+        address recipient;
+        uint256 deadline;
+    }
+
+    struct SpotIntent {
+        PoolKey key;
+        bool zeroForOne;
+        uint256 amountIn;
+        uint256 minAmountOut;
+        address payer;
+        address recipient;
+        uint256 deadline;
+        uint256 nonce;
+    }
+
+    /// @notice Deterministic on-chain quote for 1x spot swap (aggregators, solvers, AI agents).
+    function quoteSpotExactInput(PoolKey calldata key, bool zeroForOne, uint256 amountIn)
+        external
+        view
+        returns (uint256 estimatedAmountOut, uint256 feeAmount)
+    {
+        if (spotSwapFeeBps > 0 && spotFeeTreasury != address(0)) {
+            feeAmount = (amountIn * uint256(spotSwapFeeBps)) / 10_000;
+        }
+        uint256 swapAmount = amountIn - feeAmount;
+        if (swapAmount > 0) {
+            (estimatedAmountOut,) = _quoteStandardFill(key, zeroForOne, swapAmount);
+        }
+    }
+
+    /// @notice Simple 1x spot swap through a trusted Eswap hook pool.
+    ///         Charges an explicit router-level fee (spotSwapFeeBps) on input.
+    ///         No leverage, no debt, no position accounting.
+    function spotSwapExactInput(SpotSwapParams calldata p) external payable returns (uint256 amountOut) {
+        return _runSpotSwap(p, msg.sender, msg.sender);
+    }
+
+    function hashSpotIntent(SpotIntent memory i) public pure returns (bytes32) {
+        return keccak256(
+            abi.encode(
+                SPOT_INTENT_TYPEHASH,
+                PoolId.unwrap(i.key.toId()),
+                i.zeroForOne,
+                i.amountIn,
+                i.minAmountOut,
+                i.payer,
+                i.recipient,
+                i.deadline,
+                i.nonce
+            )
+        );
+    }
+
+    /// @notice Solver / AI-agent / aggregator-executor fills a signed 1x spot intent (EIP-712 / ERC-1271).
+    function fillSpotIntent(SpotIntent calldata i, bytes calldata signature)
+        external
+        payable
+        returns (uint256 amountOut)
+    {
+        if (msg.sender != i.payer && !router.registeredSolvers(msg.sender) && !router.executorWhitelist(msg.sender)) {
+            revert NotOwner();
+        }
+        Currency input = i.zeroForOne ? i.key.currency0 : i.key.currency1;
+        if (msg.sender != i.payer && NativeTokens.isNative(input)) {
+            revert SpotNativeIntentDelegationUnsupported();
+        }
+        if (block.timestamp > i.deadline) revert DeadlineExpired();
+        if (usedSpotIntentNonce[i.payer][i.nonce]) revert JITNonceUsed();
+        bytes32 digest = keccak256(abi.encodePacked("\x19\x01", DOMAIN_SEPARATOR, hashSpotIntent(i)));
+        if (!_isValidSignature(i.payer, digest, signature)) revert InvalidJITSolverSignature();
+        usedSpotIntentNonce[i.payer][i.nonce] = true;
+
+        return _runSpotSwap(
+            SpotSwapParams({
+                key: i.key,
+                zeroForOne: i.zeroForOne,
+                amountIn: i.amountIn,
+                minAmountOut: i.minAmountOut,
+                recipient: i.recipient,
+                deadline: i.deadline
+            }),
+            i.payer,
+            msg.sender
+        );
+    }
+
+    function _runSpotSwap(SpotSwapParams memory p, address payer, address ethRefundTo)
+        internal
+        returns (uint256 amountOut)
+    {
+        if (block.timestamp > p.deadline) revert DeadlineExpired();
+        if (p.amountIn == 0) revert SpotZeroAmount();
+        address trusted = router.trustedHook();
+        if (trusted == address(0) || address(p.key.hooks) != trusted) revert HookMismatch();
+        if (p.recipient == address(0)) p.recipient = payer;
+        bytes memory result = manager.unlock(abi.encode(CallType.SPOT_SWAP, p, payer, ethRefundTo, msg.value));
+        amountOut = abi.decode(result, (uint256));
+    }
+
+    function _spotSwapCallback(SpotSwapParams memory p, address payer, address ethRefundTo, uint256 ethAttached)
+        internal
+        returns (bytes memory)
+    {
+        address trusted = router.trustedHook();
+        if (trusted == address(0) || address(p.key.hooks) != trusted) revert HookMismatch();
+        if (block.timestamp > p.deadline) revert DeadlineExpired();
+
+        Currency input = p.zeroForOne ? p.key.currency0 : p.key.currency1;
+        Currency output = p.zeroForOne ? p.key.currency1 : p.key.currency0;
+
+        uint256 fee = 0;
+        if (spotSwapFeeBps > 0 && spotFeeTreasury != address(0)) {
+            fee = (p.amountIn * uint256(spotSwapFeeBps)) / 10_000;
+        }
+        uint256 swapAmount = p.amountIn - fee;
+        if (swapAmount == 0) revert SpotZeroAmount();
+
+        if (NativeTokens.isNative(input)) {
+            if (ethAttached < p.amountIn) revert NativeInsufficient();
+            manager.sync(input);
+            manager.settle{value: swapAmount}();
+            if (fee > 0) _payCurrency(input, spotFeeTreasury, fee);
+            if (ethAttached > p.amountIn) _payCurrency(input, ethRefundTo, ethAttached - p.amountIn);
+        } else {
+            if (ethAttached > 0) _payCurrency(Currency.wrap(address(0)), ethRefundTo, ethAttached);
+            address tok = Currency.unwrap(input);
+            manager.sync(input);
+            uint256 balBefore = IERC20(tok).balanceOf(address(manager));
+            IERC20(tok).safeTransferFrom(payer, address(manager), swapAmount);
+            if (IERC20(tok).balanceOf(address(manager)) - balBefore != swapAmount) revert SpotFoTUnsupported();
+            manager.settle();
+            if (fee > 0) IERC20(tok).safeTransferFrom(payer, spotFeeTreasury, fee);
+        }
+
+        BalanceDelta delta = manager.swap(
+            p.key,
+            IPoolManager.SwapParams({
+                zeroForOne: p.zeroForOne,
+                amountSpecified: -int256(swapAmount),
+                sqrtPriceLimitX96: EswapMarginLib.sqrtPriceLimit(p.zeroForOne)
+            }),
+            abi.encode(false, uint8(2))
+        );
+
+        int128 outDelta = p.zeroForOne ? delta.amount1() : delta.amount0();
+        if (outDelta <= 0) revert SpotSlippage();
+        uint256 amountOut = uint256(int256(outDelta));
+        if (amountOut < p.minAmountOut) revert SpotSlippage();
+
+        manager.take(output, p.recipient, amountOut);
+
+        emit SpotSwapExecuted(payer, p.recipient, p.key.toId(), p.zeroForOne, p.amountIn, amountOut, fee);
+        return abi.encode(amountOut);
     }
 }

@@ -2248,6 +2248,19 @@
     },
     {
       "type": "function",
+      "name": "pendingOwner",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "address",
+          "internalType": "address"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
       "name": "positionCollateralUSD",
       "inputs": [
         {
@@ -4073,6 +4086,11 @@
     },
     {
       "type": "error",
+      "name": "LogicPriceFeedMismatch",
+      "inputs": []
+    },
+    {
+      "type": "error",
       "name": "MaxLeverageExceeded",
       "inputs": []
     },
@@ -4174,22 +4192,6 @@
       "type": "error",
       "name": "RouterNotSet",
       "inputs": []
-    },
-    {
-      "type": "error",
-      "name": "SafeCastOverflowedIntDowncast",
-      "inputs": [
-        {
-          "name": "bits",
-          "type": "uint8",
-          "internalType": "uint8"
-        },
-        {
-          "name": "value",
-          "type": "int256",
-          "internalType": "int256"
-        }
-      ]
     },
     {
       "type": "error",

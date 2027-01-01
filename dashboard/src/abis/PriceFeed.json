@@ -374,6 +374,11 @@
     },
     {
       "type": "error",
+      "name": "GracePeriodNotMet",
+      "inputs": []
+    },
+    {
+      "type": "error",
       "name": "InvalidOwner",
       "inputs": []
     },
@@ -385,6 +390,16 @@
     {
       "type": "error",
       "name": "SequencerDown",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "SequencerDown",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "SequencerFeedStale",
       "inputs": []
     },
     {
