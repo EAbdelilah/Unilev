@@ -1,0 +1,40 @@
+name: EIP-170 size guard
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  eip170:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - uses: foundry-rs/foundry-toolchain@v1
+
+      - name: Patch v4-core pragma
+        run: node scripts/patch-v4-core.cjs
+
+      - name: Build default profile (must be deployable)
+        run: make build
+
+      - name: Build deploy profile
+        run: make build-deploy
+
+      - name: Check EIP-170 / EIP-3860 and cross-profile parity
+        run: make check-eip170
+
+      - name: Forge size-guard tests
+        run: |
+          SKIPS=""
+          while IFS= read -r f; do
+            SKIPS="$SKIPS --skip $f"
+          done < <(find test src/v4/test -name '*.t.sol' ! -name 'Eip170SizeGuard.t.sol' | sort)
+          forge test --via-ir -j 2 --match-path "src/v4/test/Eip170SizeGuard.t.sol" $SKIPS

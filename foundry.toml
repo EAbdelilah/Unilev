@@ -4,7 +4,11 @@ out = 'out'
 libs = ['lib']
 gas_reports = ["*"]
 optimizer = true
-optimizer_runs = 200
+# MUST stay 1, matching [profile.deploy]: at 200 runs EswapMarginHook is
+# 24,750 B (+174 B over EIP-170), so an unprofiled `forge build` / `forge script`
+# could produce non-deployable bytecode. Keep default and deploy profiles in sync;
+# scripts/check-eip170.cjs and src/v4/test/Eip170SizeGuard.t.sol enforce this.
+optimizer_runs = 1
 solc = "0.8.27"
 evm_version = "cancun"
 via_ir = true

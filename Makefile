@@ -1,6 +1,6 @@
 -include .env
 
-.PHONY: all test test-v4 test-public-integrations clean patch-v4-core build build-deploy deploy-anvil deploy-polygon deploy-unichain deploy-unichain-sepolia deploy-unichain-sepolia-full add-pair add-base-cbbtc-usdc-dry-run add-base-cbbtc-usdc execute-base-cbbtc-usdc-register seed-base-cbbtc-usdc-liquidity
+.PHONY: all test test-v4 test-public-integrations clean patch-v4-core build build-deploy check-eip170 deploy-anvil deploy-polygon deploy-unichain deploy-unichain-sepolia deploy-unichain-sepolia-full add-pair add-base-cbbtc-usdc-dry-run add-base-cbbtc-usdc execute-base-cbbtc-usdc-register seed-base-cbbtc-usdc-liquidity
 
 all: clean install update build
 
@@ -19,13 +19,19 @@ install :; forge install smartcontractkit/chainlink-brownie-contracts && forge i
 # Update Dependencies
 update:; forge update
 
-build: patch-v4-core ; forge build --via-ir
+# Production-source build + EIP-170 guard for the default profile. Excludes test
+# sources so a plain `make build` is fast and cannot OOM on solc; `forge test`
+# compiles the test tree separately (and includes Eip170SizeGuard.t.sol).
+build: patch-v4-core ; forge build --via-ir --skip "test/**" --skip "src/v4/test/**" --skip "eswap-public-integrations/**" && node scripts/check-eip170.cjs --profile out
 
 # Deploy-profile build (optimizer_runs = 1, artifacts in out-deploy/). This is the
 # configuration the live Base stack was deployed from, so it is what bytecode-size
 # and source-verification checks must read. Kept out of `out/` so it never
-# clobbers the runs=200 artifacts the test suite compiles against.
-build-deploy: patch-v4-core ; FOUNDRY_PROFILE=deploy forge build --via-ir
+# clobbers the default-profile artifacts the test suite compiles against.
+build-deploy: patch-v4-core ; FOUNDRY_PROFILE=deploy forge build --via-ir && node scripts/check-eip170.cjs --profile out-deploy
+
+# Full guard: both profiles' artifacts + cross-profile size/optimizer_runs parity.
+check-eip170: ; node scripts/check-eip170.cjs
 
 sizer: patch-v4-core ; forge build --sizes --via-ir
 
