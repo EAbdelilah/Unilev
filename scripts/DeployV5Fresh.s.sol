@@ -65,6 +65,10 @@ contract DeployV5Fresh is Script {
         );
 
         bytes memory creationCode = type(EswapMarginHook).creationCode;
+        _assertLinked(creationCode, "EswapMarginHook");
+        _assertLinked(type(EswapRouterExt).creationCode, "EswapRouterExt");
+        _assertBytecodeContains(creationCode, MARGIN_LIB, "EswapMarginHook<->EswapMarginLib");
+        _assertBytecodeContains(type(EswapRouterExt).creationCode, EXT_LIB, "EswapRouterExt<->EswapRouterExtLib");
         // Pass `deployer` as initialOwner so post-deploy wiring succeeds before 2-step handoff to `owner`.
         bytes memory constructorArgs = abi.encode(
             IPoolManager(poolManager), IPriceFeed(address(priceFeed)), address(logic1), address(logic2), deployer
@@ -125,5 +129,35 @@ contract DeployV5Fresh is Script {
     function _assertLibrary(address expected, string memory label) internal view {
         require(expected.code.length > 0, string.concat(label, ": run scripts/DeployV5Libraries.s.sol first"));
         console2.log(label, expected);
+    }
+
+    /// @dev Fails closed if a library link placeholder is present (e.g. missing --libraries).
+    function _assertLinked(bytes memory creationCode, string memory label) internal pure {
+        for (uint256 i = 0; i + 2 < creationCode.length; i++) {
+            if (creationCode[i] == bytes1("_") && creationCode[i + 1] == bytes1("_") && creationCode[i + 2] == bytes1("$")) {
+                revert(string.concat(label, ": unlinked library placeholder; pass --libraries"));
+            }
+        }
+    }
+
+    /// @dev Ensures the expected library address is embedded in creationCode.
+    function _assertBytecodeContains(bytes memory creationCode, address needle, string memory label) internal pure {
+        bytes20 n = bytes20(needle);
+        if (creationCode.length < 20) revert(string.concat(label, ": creationCode too short"));
+        bool found;
+        for (uint256 i = 0; i <= creationCode.length - 20; i++) {
+            bool match_ = true;
+            for (uint256 j = 0; j < 20; j++) {
+                if (creationCode[i + j] != n[j]) {
+                    match_ = false;
+                    break;
+                }
+            }
+            if (match_) {
+                found = true;
+                break;
+            }
+        }
+        require(found, string.concat(label, ": expected library address not linked"));
     }
 }

@@ -22,6 +22,7 @@ Release commit: `release/v5-hardening-rc2` HEAD (tag `v5.0.0-rc2`, B1-closed)
 - `dashboard/src/abis/*.json`: synced from current artifacts via `node javascript/update-dashboard.js`; dashboard production build passes.
 - `docs/V5_SPOT_INTEGRATION.md`, `docs/OPS_RUNBOOK.md`, `docs/RISK_PARAMS.md`, `ops/monitor.js`, `ops/.env.example`.
 - **B1 closeout:** `foundry.toml` default `optimizer_runs=1` (matches deploy), `scripts/check-eip170.cjs`, `src/v4/test/Eip170SizeGuard.t.sol`, `.github/workflows/eip170-guard.yml`, Makefile `build`/`build-deploy`/`check-eip170` guards.
+- **Pre-audit hardening (rc2+):** `scripts/DeployV5Fresh.s.sol` fails closed on unlinked/mismatched library creationCode; added `docs/AUDIT_PREP_V5_RC2.md` (scope/evidence/findings). No production contract source changes.
 
 ## Key artifact hashes (SHA256, unlinked artifacts)
 | Contract | Profile | Bytes | SHA256 | Path |
